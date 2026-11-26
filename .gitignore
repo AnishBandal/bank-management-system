@@ -1,0 +1,61 @@
+# ==============================
+# Environment & Secrets
+# ==============================
+.env
+.env.*
+!.env.example
+application-local.properties
+application-local.yml
+application-local.yaml
+
+# ==============================
+# Java & Maven
+# ==============================
+target/
+*.class
+*.jar
+*.war
+*.ear
+
+# ==============================
+# NetBeans
+# ==============================
+/nbproject/private/
+/private/
+/build/
+/dist/
+/nbbuild/
+/nbdist/
+/.nb-gradle/
+
+# ==============================
+# VS Code
+# ==============================
+.vscode/
+
+# ==============================
+# Node.js / React (future frontend)
+# ==============================
+node_modules/
+frontend/dist/
+frontend/build/
+
+# ==============================
+# Logs
+# ==============================
+*.log
+logs/
+
+# ==============================
+# macOS
+# ==============================
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# ==============================
+# Temporary files
+# ==============================
+*.tmp
+*.swp
+*.swo
