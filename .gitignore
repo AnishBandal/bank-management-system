@@ -1,6 +1,4 @@
-# ==============================
 # Environment & Secrets
-# ==============================
 .env
 .env.*
 !.env.example
@@ -8,18 +6,20 @@ application-local.properties
 application-local.yml
 application-local.yaml
 
-# ==============================
 # Java & Maven
-# ==============================
 target/
 *.class
 *.jar
 *.war
 *.ear
 
-# ==============================
+# Keep Maven Wrapper configuration and scripts
+!.mvn/wrapper/maven-wrapper.properties
+!.mvn/wrapper/maven-wrapper.jar
+mvnw
+mvnw.cmd
+
 # NetBeans
-# ==============================
 /nbproject/private/
 /private/
 /build/
@@ -28,34 +28,42 @@ target/
 /nbdist/
 /.nb-gradle/
 
-# ==============================
+# STS / Eclipse
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+
+# IntelliJ IDEA
+.idea
+*.iws
+*.iml
+*.ipr
+
 # VS Code
-# ==============================
 .vscode/
 
-# ==============================
-# Node.js / React (future frontend)
-# ==============================
+# Node.js / React 
 node_modules/
 frontend/dist/
 frontend/build/
 
-# ==============================
 # Logs
-# ==============================
 *.log
 logs/
 
-# ==============================
 # macOS
-# ==============================
 .DS_Store
 .AppleDouble
 .LSOverride
 
-# ==============================
 # Temporary files
-# ==============================
 *.tmp
 *.swp
 *.swo
+
+HELP.md
+reference_document.md
