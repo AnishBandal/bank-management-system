@@ -1,0 +1,60 @@
+package banking_transaction_management_system.exception;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+
+import banking_transaction_management_system.dto.ApiErrorResponse;
+
+@RestControllerAdvice
+public class ApiExceptionHandler {
+
+	@ExceptionHandler(CustomerNotFoundException.class)
+	public ResponseEntity<ApiErrorResponse> handleNotFound(CustomerNotFoundException exception) {
+		return ResponseEntity.status(HttpStatus.NOT_FOUND)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(DuplicateCustomerEmailException.class)
+	public ResponseEntity<ApiErrorResponse> handleDuplicateEmail(
+			DuplicateCustomerEmailException exception) {
+		return ResponseEntity.status(HttpStatus.CONFLICT)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(InvalidCustomerRequestException.class)
+	public ResponseEntity<ApiErrorResponse> handleInvalidRequest(
+			InvalidCustomerRequestException exception) {
+		return ResponseEntity.badRequest()
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(MethodArgumentNotValidException.class)
+	public ResponseEntity<ApiErrorResponse> handleValidation(
+			MethodArgumentNotValidException exception) {
+		Map<String, String> errors = new LinkedHashMap<>();
+		exception.getBindingResult().getFieldErrors().forEach(error ->
+				errors.putIfAbsent(error.getField(),
+						Objects.requireNonNullElse(error.getDefaultMessage(), "Invalid value.")));
+
+		return ResponseEntity.badRequest()
+				.body(new ApiErrorResponse("Request validation failed.", errors));
+	}
+
+	@ExceptionHandler({
+			HttpMessageNotReadableException.class,
+			MethodArgumentTypeMismatchException.class
+	})
+	public ResponseEntity<ApiErrorResponse> handleUnreadableRequest(Exception exception) {
+		return ResponseEntity.badRequest()
+				.body(new ApiErrorResponse("Request contains an invalid value.", Map.of()));
+	}
+}
