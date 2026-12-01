@@ -5,6 +5,19 @@ The following was discovered as part of building this project:
 
 # Getting Started
 
+### PostgreSQL Configuration
+
+The application reads its PostgreSQL connection settings from the ignored `.env` file in the repository root. Hibernate schema generation is disabled; the application does not create, update, or drop tables.
+
+Fill in `BTMS_DB_URL`, `BTMS_DB_USERNAME`, and `BTMS_DB_PASSWORD` in `.env`. The file is ignored by Git so local connection details are not committed.
+
+```sh
+cd backend
+./mvnw spring-boot:run
+```
+
+The PostgreSQL connectivity integration test runs when `BTMS_DB_URL` is set in the process environment and executes a read-only `SELECT 1`.
+
 ### Reference Documentation
 For further reference, please consider the following sections:
 
