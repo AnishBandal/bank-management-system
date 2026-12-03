@@ -23,6 +23,41 @@ public class ApiExceptionHandler {
 				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
 	}
 
+	@ExceptionHandler(AuthenticationFailedException.class)
+	public ResponseEntity<ApiErrorResponse> handleAuthenticationFailed(
+			AuthenticationFailedException exception) {
+		return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(UsernameAlreadyExistsException.class)
+	public ResponseEntity<ApiErrorResponse> handleUsernameAlreadyExists(
+			UsernameAlreadyExistsException exception) {
+		return ResponseEntity.status(HttpStatus.CONFLICT)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(CustomerAlreadyRegisteredException.class)
+	public ResponseEntity<ApiErrorResponse> handleCustomerAlreadyRegistered(
+			CustomerAlreadyRegisteredException exception) {
+		return ResponseEntity.status(HttpStatus.CONFLICT)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(CustomerNotEligibleException.class)
+	public ResponseEntity<ApiErrorResponse> handleCustomerNotEligible(
+			CustomerNotEligibleException exception) {
+		return ResponseEntity.status(HttpStatus.FORBIDDEN)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(InvalidRegistrationRequestException.class)
+	public ResponseEntity<ApiErrorResponse> handleInvalidRegistrationRequest(
+			InvalidRegistrationRequestException exception) {
+		return ResponseEntity.badRequest()
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
 	@ExceptionHandler(DuplicateCustomerEmailException.class)
 	public ResponseEntity<ApiErrorResponse> handleDuplicateEmail(
 			DuplicateCustomerEmailException exception) {

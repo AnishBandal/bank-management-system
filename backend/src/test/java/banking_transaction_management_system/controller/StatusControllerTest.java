@@ -9,13 +9,22 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 import banking_transaction_management_system.dto.StatusResponse;
+import banking_transaction_management_system.repository.AppUserRepository;
+import banking_transaction_management_system.security.ActiveUserJwtAuthenticationConverter;
+import banking_transaction_management_system.security.JwtConfiguration;
+import banking_transaction_management_system.security.SecurityConfiguration;
 import banking_transaction_management_system.service.StatusService;
 
 @WebMvcTest(StatusController.class)
+@TestPropertySource(properties = "security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+@Import({SecurityConfiguration.class, JwtConfiguration.class,
+		ActiveUserJwtAuthenticationConverter.class})
 class StatusControllerTest {
 
 	@Autowired
@@ -23,6 +32,9 @@ class StatusControllerTest {
 
 	@MockitoBean
 	private StatusService statusService;
+
+	@MockitoBean
+	private AppUserRepository appUserRepository;
 
 	@Test
 	void getStatusReturnsServiceResponse() throws Exception {

@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.Page;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.test.context.TestPropertySource;
 
 import banking_transaction_management_system.dto.CreateCustomerRequest;
 import banking_transaction_management_system.dto.CustomerResponse;
@@ -25,6 +26,7 @@ import banking_transaction_management_system.exception.DuplicateCustomerEmailExc
 
 @SpringBootTest
 @Transactional
+@TestPropertySource(properties = "security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 @EnabledIfEnvironmentVariable(named = "BTMS_DB_URL", matches = "jdbc:postgresql:.+")
 class CustomerServiceIntegrationTest {
 

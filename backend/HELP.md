@@ -11,6 +11,38 @@ The application reads its PostgreSQL connection settings from the ignored `.env`
 
 Fill in `BTMS_DB_URL`, `BTMS_DB_USERNAME`, and `BTMS_DB_PASSWORD` in `.env`. The file is ignored by Git so local connection details are not committed.
 
+Authentication also requires `BTMS_JWT_SECRET`. Generate a Base64-encoded secret with `openssl rand -base64 32` and store the output in this ignored `.env` file. The secret must decode to at least 32 bytes. Optional `BTMS_JWT_ACCESS_TOKEN_MINUTES` and `BTMS_JWT_REFRESH_TOKEN_DAYS` values default to 15 minutes and 30 days.
+
+### Authentication API
+
+- `POST /api/auth/register` registers an existing active customer with a username and password. Registration always assigns `CUSTOMER`.
+- `POST /api/auth/login` verifies credentials and returns a short-lived access JWT and an opaque refresh token.
+- `POST /api/auth/refresh` rotates a refresh token. Only the SHA-256 hash is stored in PostgreSQL.
+- `POST /api/auth/logout` requires a bearer access token and the current refresh token; it revokes that refresh token. The already-issued access JWT remains valid until expiry.
+- `GET /api/auth/me` returns the authenticated user.
+
+Use the access token as `Authorization: Bearer <access-token>` for protected routes. Customer-management routes require `ADMIN`; no public API assigns that role. The JWT converter also checks the user's current database status and roles, so disabled users and inactive/locked users cannot keep using an old access token.
+
+Example registration request:
+
+```json
+{
+  "customerId": "<existing-customer-uuid>",
+  "username": "sample-user",
+  "password": "<at-least-12-character-password>"
+}
+```
+
+For PostgreSQL-backed tests, load the ignored env file into the shell before Maven:
+
+```sh
+cd backend
+set -a
+. ../.env
+set +a
+./mvnw test
+```
+
 ```sh
 cd backend
 ./mvnw spring-boot:run

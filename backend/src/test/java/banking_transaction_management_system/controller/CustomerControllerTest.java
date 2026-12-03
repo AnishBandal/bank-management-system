@@ -27,6 +27,9 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.TestPropertySource;
 
 import banking_transaction_management_system.dto.CreateCustomerRequest;
 import banking_transaction_management_system.dto.CustomerResponse;
@@ -34,9 +37,17 @@ import banking_transaction_management_system.dto.UpdateCustomerRequest;
 import banking_transaction_management_system.entity.CustomerStatus;
 import banking_transaction_management_system.exception.CustomerNotFoundException;
 import banking_transaction_management_system.exception.DuplicateCustomerEmailException;
+import banking_transaction_management_system.repository.AppUserRepository;
+import banking_transaction_management_system.security.ActiveUserJwtAuthenticationConverter;
+import banking_transaction_management_system.security.JwtConfiguration;
+import banking_transaction_management_system.security.SecurityConfiguration;
 import banking_transaction_management_system.service.CustomerService;
 
 @WebMvcTest(CustomerController.class)
+@WithMockUser(roles = "ADMIN")
+@TestPropertySource(properties = "security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+@Import({SecurityConfiguration.class, JwtConfiguration.class,
+		ActiveUserJwtAuthenticationConverter.class})
 class CustomerControllerTest {
 
 	private static final UUID CUSTOMER_ID = UUID.fromString("aa3f65f3-9377-4e8f-a189-37cf318c96a0");
@@ -61,6 +72,9 @@ class CustomerControllerTest {
 
 	@MockitoBean
 	private CustomerService customerService;
+
+	@MockitoBean
+	private AppUserRepository appUserRepository;
 
 	@Test
 	void createCustomerReturnsCreatedResponseAndLocation() throws Exception {
@@ -171,6 +185,15 @@ class CustomerControllerTest {
 				.andExpect(jsonPath("$.errors.firstName").exists())
 				.andExpect(jsonPath("$.errors.email").exists())
 				.andExpect(jsonPath("$.errors.phoneNumber").exists());
+
+		verifyNoInteractions(customerService);
+	}
+
+	@Test
+	@WithMockUser(roles = "CUSTOMER")
+	void customerRoleCannotAccessCustomerAdministrationEndpoints() throws Exception {
+		mockMvc.perform(get("/api/customers"))
+				.andExpect(status().isForbidden());
 
 		verifyNoInteractions(customerService);
 	}
