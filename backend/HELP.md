@@ -33,6 +33,26 @@ Example registration request:
 }
 ```
 
+### Account API
+
+Account administration requires an `ADMIN` bearer token. Customers can list and view only their own accounts; account ownership is checked against the authenticated user. SYSTEM accounts are excluded from all account API results.
+
+- `POST /api/accounts` creates a SAVINGS or CURRENT account for an existing ACTIVE customer. The opening balance is always zero.
+- `GET /api/accounts` returns paginated customer-owned accounts for administrators. Optional filters: `customerId`, `accountType`, and `status`.
+- `GET /api/customers/{customerId}/accounts` returns a customer's paginated accounts. Customers can request only their own customer ID.
+- `GET /api/accounts/{accountId}` returns one customer-owned account to its owner or an administrator.
+- `PATCH /api/accounts/{accountId}/freeze`, `/activate`, and `/close` are administrator-only status actions. Closing requires a zero balance.
+
+Example account creation request:
+
+```json
+{
+  "customerId": "<existing-active-customer-uuid>",
+  "accountType": "SAVINGS",
+  "currency": "INR"
+}
+```
+
 For PostgreSQL-backed tests, load the ignored env file into the shell before Maven:
 
 ```sh

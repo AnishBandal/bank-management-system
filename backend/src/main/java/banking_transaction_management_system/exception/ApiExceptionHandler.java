@@ -7,6 +7,8 @@ import java.util.Objects;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -16,6 +18,56 @@ import banking_transaction_management_system.dto.ApiErrorResponse;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
+
+	@ExceptionHandler(AccountNotFoundException.class)
+	public ResponseEntity<ApiErrorResponse> handleAccountNotFound(
+			AccountNotFoundException exception) {
+		return ResponseEntity.status(HttpStatus.NOT_FOUND)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(CustomerNotActiveException.class)
+	public ResponseEntity<ApiErrorResponse> handleCustomerNotActive(
+			CustomerNotActiveException exception) {
+		return ResponseEntity.status(HttpStatus.FORBIDDEN)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(InvalidAccountRequestException.class)
+	public ResponseEntity<ApiErrorResponse> handleInvalidAccountRequest(
+			InvalidAccountRequestException exception) {
+		return ResponseEntity.badRequest()
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(InvalidAccountStateException.class)
+	public ResponseEntity<ApiErrorResponse> handleInvalidAccountState(
+			InvalidAccountStateException exception) {
+		return ResponseEntity.status(HttpStatus.CONFLICT)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(AccountNumberAllocationException.class)
+	public ResponseEntity<ApiErrorResponse> handleAccountNumberAllocation(
+			AccountNumberAllocationException exception) {
+		return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(AccessDeniedException.class)
+	public ResponseEntity<ApiErrorResponse> handleAccessDenied(
+			AccessDeniedException exception) {
+		return ResponseEntity.status(HttpStatus.FORBIDDEN)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(DataIntegrityViolationException.class)
+	public ResponseEntity<ApiErrorResponse> handleDataIntegrityViolation(
+			DataIntegrityViolationException exception) {
+		return ResponseEntity.status(HttpStatus.CONFLICT)
+				.body(new ApiErrorResponse(
+						"The request conflicts with existing data.", Map.of()));
+	}
 
 	@ExceptionHandler(CustomerNotFoundException.class)
 	public ResponseEntity<ApiErrorResponse> handleNotFound(CustomerNotFoundException exception) {
