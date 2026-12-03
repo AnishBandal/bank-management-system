@@ -20,6 +20,11 @@ public interface AccountRepository extends JpaRepository<Account, UUID> {
 
 	boolean existsByAccountNumber(String accountNumber);
 
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	Optional<Account> findFirstByAccountTypeAndCurrencyOrderByIdAsc(
+			AccountType accountType,
+			String currency);
+
 	@Query("""
 			select account
 			from Account account

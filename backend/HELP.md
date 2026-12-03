@@ -53,6 +53,30 @@ Example account creation request:
 }
 ```
 
+### Deposit and withdrawal API
+
+Only an authenticated `CUSTOMER` can use these endpoints, and the account must belong to that customer and be `ACTIVE`. An `ADMIN` role does not grant permission to move customer funds.
+
+- `POST /api/transactions/deposit`
+- `POST /api/transactions/withdrawal`
+
+Both endpoints require a unique idempotency key and accept amounts with at most two decimal places. Successful operations return a `SUCCESS` transaction; insufficient funds or an inactive account return a `REJECTED` transaction without changing balances or creating ledger entries. Reusing the same key with different request data returns a conflict.
+
+Example deposit request:
+
+```json
+{
+  "accountId": "<customer-account-uuid>",
+  "amount": 5000.00,
+  "description": "Cash deposit",
+  "idempotencyKey": "deposit-request-001"
+}
+```
+
+Transactions update the customer and currency-matched SYSTEM account in one PostgreSQL transaction and write a debit and credit ledger entry. The ledger is append-only.
+
+PostgreSQL transaction integration tests commit financial entries, so they run only when `BTMS_TRANSACTION_TEST_DB_URL` points to a separate disposable database with the approved Revision 3 schema. Do not set it to a development or production database. Without this variable, those integration tests are skipped; the remaining Maven tests still run.
+
 For PostgreSQL-backed tests, load the ignored env file into the shell before Maven:
 
 ```sh

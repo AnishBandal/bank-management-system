@@ -4,10 +4,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -67,6 +67,34 @@ public class ApiExceptionHandler {
 		return ResponseEntity.status(HttpStatus.CONFLICT)
 				.body(new ApiErrorResponse(
 						"The request conflicts with existing data.", Map.of()));
+	}
+
+	@ExceptionHandler(IdempotencyKeyReuseException.class)
+	public ResponseEntity<ApiErrorResponse> handleIdempotencyKeyReuse(
+			IdempotencyKeyReuseException exception) {
+		return ResponseEntity.status(HttpStatus.CONFLICT)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(InvalidTransactionRequestException.class)
+	public ResponseEntity<ApiErrorResponse> handleInvalidTransactionRequest(
+			InvalidTransactionRequestException exception) {
+		return ResponseEntity.badRequest()
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(InvalidTransactionStateException.class)
+	public ResponseEntity<ApiErrorResponse> handleInvalidTransactionState(
+			InvalidTransactionStateException exception) {
+		return ResponseEntity.status(HttpStatus.CONFLICT)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(SystemAccountUnavailableException.class)
+	public ResponseEntity<ApiErrorResponse> handleSystemAccountUnavailable(
+			SystemAccountUnavailableException exception) {
+		return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
 	}
 
 	@ExceptionHandler(CustomerNotFoundException.class)

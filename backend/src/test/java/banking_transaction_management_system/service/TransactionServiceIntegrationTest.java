@@ -1,0 +1,484 @@
+package banking_transaction_management_system.service;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyIterable;
+import static org.mockito.Mockito.doThrow;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.context.TestPropertySource;
+
+import banking_transaction_management_system.dto.AccountResponse;
+import banking_transaction_management_system.dto.CreateAccountRequest;
+import banking_transaction_management_system.dto.CreateCustomerRequest;
+import banking_transaction_management_system.dto.CustomerResponse;
+import banking_transaction_management_system.dto.TransactionRequest;
+import banking_transaction_management_system.dto.TransactionResponse;
+import banking_transaction_management_system.entity.AccountType;
+import banking_transaction_management_system.entity.AppUser;
+import banking_transaction_management_system.entity.Customer;
+import banking_transaction_management_system.entity.LedgerEntry;
+import banking_transaction_management_system.entity.LedgerEntrySide;
+import banking_transaction_management_system.entity.Role;
+import banking_transaction_management_system.entity.TransactionStatus;
+import banking_transaction_management_system.exception.AccountNotFoundException;
+import banking_transaction_management_system.exception.IdempotencyKeyReuseException;
+import banking_transaction_management_system.exception.InvalidTransactionRequestException;
+import banking_transaction_management_system.exception.SystemAccountUnavailableException;
+import banking_transaction_management_system.repository.AccountRepository;
+import banking_transaction_management_system.repository.AppUserRepository;
+import banking_transaction_management_system.repository.BankTransactionRepository;
+import banking_transaction_management_system.repository.CustomerRepository;
+import banking_transaction_management_system.repository.LedgerEntryRepository;
+import banking_transaction_management_system.repository.RoleRepository;
+
+@SpringBootTest
+@TestPropertySource(properties = {
+		"spring.datasource.url=${BTMS_TRANSACTION_TEST_DB_URL}",
+		"security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+})
+@EnabledIfEnvironmentVariable(
+		named = "BTMS_TRANSACTION_TEST_DB_URL",
+		matches = "jdbc:postgresql:.+")
+class TransactionServiceIntegrationTest {
+
+	private static final String PASSWORD = "transaction-test-password";
+
+	@Autowired
+	private TransactionService transactionService;
+
+	@Autowired
+	private AccountService accountService;
+
+	@Autowired
+	private CustomerService customerService;
+
+	@Autowired
+	private AccountRepository accountRepository;
+
+	@Autowired
+	private AppUserRepository appUserRepository;
+
+	@Autowired
+	private BankTransactionRepository transactionRepository;
+
+	@MockitoSpyBean
+	private LedgerEntryRepository ledgerEntryRepository;
+
+	@Autowired
+	private CustomerRepository customerRepository;
+
+	@Autowired
+	private RoleRepository roleRepository;
+
+	@Autowired
+	private PasswordEncoder passwordEncoder;
+
+	@Autowired
+	private JdbcTemplate jdbcTemplate;
+
+	@Test
+	void depositUpdatesBalancesAndPostsDebitAndCredit() {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID systemAccountId = systemAccountId("INR");
+		BigDecimal systemBalanceBefore = balance(systemAccountId);
+		TransactionRequest request = request(
+				accounts.customerAccountId(), "5000.00", "deposit-success");
+
+		TransactionResponse transaction = transactionService.deposit(
+				accounts.customerUserId(), request);
+
+		assertEquals(TransactionStatus.SUCCESS, transaction.status());
+		assertEquals("DEPOSIT", transaction.type().name());
+		assertNotNull(transaction.referenceNumber());
+		assertEquals(accounts.customerAccountId(), transaction.destinationAccountId());
+		assertEquals(systemAccountId, transaction.sourceAccountId());
+		assertMoney("5000.00", transaction.amount());
+		assertMoney("5000.00", balance(accounts.customerAccountId()));
+		assertMoney(systemBalanceBefore.subtract(new BigDecimal("5000.00")),
+				balance(systemAccountId));
+
+		List<LedgerEntry> entries =
+				ledgerEntryRepository.findByTransaction_IdOrderByIdAsc(transaction.id());
+		assertEquals(2, entries.size());
+		assertLedgerEntry(entries.get(0), systemAccountId, LedgerEntrySide.DEBIT, "5000.00",
+				systemBalanceBefore.subtract(new BigDecimal("5000.00")));
+		assertLedgerEntry(entries.get(1), accounts.customerAccountId(),
+				LedgerEntrySide.CREDIT, "5000.00", new BigDecimal("5000.00"));
+	}
+
+	@Test
+	void withdrawalUpdatesBalancesAndPostsDebitAndCredit() {
+		TestAccounts accounts = createTestAccounts("INR");
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.customerAccountId(), "1000.00", "withdraw-fund"));
+		UUID systemAccountId = systemAccountId("INR");
+		BigDecimal systemBalanceBefore = balance(systemAccountId);
+
+		TransactionResponse transaction = transactionService.withdraw(
+				accounts.customerUserId(),
+				request(accounts.customerAccountId(), "400.00", "withdraw-success"));
+
+		assertEquals(TransactionStatus.SUCCESS, transaction.status());
+		assertEquals(accounts.customerAccountId(), transaction.sourceAccountId());
+		assertEquals(systemAccountId, transaction.destinationAccountId());
+		assertMoney("600.00", balance(accounts.customerAccountId()));
+		assertMoney(systemBalanceBefore.add(new BigDecimal("400.00")),
+				balance(systemAccountId));
+
+		List<LedgerEntry> entries =
+				ledgerEntryRepository.findByTransaction_IdOrderByIdAsc(transaction.id());
+		assertEquals(2, entries.size());
+		assertLedgerEntry(entries.get(0), accounts.customerAccountId(),
+				LedgerEntrySide.DEBIT, "400.00", new BigDecimal("600.00"));
+		assertLedgerEntry(entries.get(1), systemAccountId,
+				LedgerEntrySide.CREDIT, "400.00", systemBalanceBefore.add(new BigDecimal("400.00")));
+	}
+
+	@Test
+	void insufficientFundsAreRecordedAsRejectedWithoutBalanceOrLedgerChanges() {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID systemAccountId = systemAccountId("INR");
+		BigDecimal systemBalanceBefore = balance(systemAccountId);
+
+		TransactionResponse transaction = transactionService.withdraw(
+				accounts.customerUserId(),
+				request(accounts.customerAccountId(), "1.00", "insufficient-funds"));
+
+		assertEquals(TransactionStatus.REJECTED, transaction.status());
+		assertEquals("INSUFFICIENT_FUNDS", transaction.failureCode());
+		assertMoney("0.00", balance(accounts.customerAccountId()));
+		assertMoney(systemBalanceBefore, balance(systemAccountId));
+		assertTrue(ledgerEntryRepository
+				.findByTransaction_IdOrderByIdAsc(transaction.id()).isEmpty());
+	}
+
+	@Test
+	void rejectsZeroNegativeAndOverPrecisionAmountsBeforeCreatingTransactions() {
+		TestAccounts accounts = createTestAccounts("INR");
+
+		for (String amount : List.of("0.00", "-1.00", "1.001")) {
+			String key = "invalid-" + amount;
+			assertThrows(InvalidTransactionRequestException.class,
+					() -> transactionService.deposit(
+							accounts.customerUserId(),
+							request(accounts.customerAccountId(), amount, key)));
+			assertEquals(0, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+					accounts.customerUserId(), key));
+		}
+	}
+
+	@Test
+	void frozenAccountIsRejectedWithoutLedgerEntries() {
+		TestAccounts accounts = createTestAccounts("INR");
+		accountService.freezeAccount(
+				accounts.adminUserId(), accounts.customerAccountId());
+
+		TransactionResponse transaction = transactionService.deposit(
+				accounts.customerUserId(),
+				request(accounts.customerAccountId(), "10.00", "frozen-account"));
+
+		assertEquals(TransactionStatus.REJECTED, transaction.status());
+		assertEquals("ACCOUNT_NOT_ACTIVE", transaction.failureCode());
+		assertMoney("0.00", balance(accounts.customerAccountId()));
+		assertTrue(ledgerEntryRepository
+				.findByTransaction_IdOrderByIdAsc(transaction.id()).isEmpty());
+	}
+
+	@Test
+	void inactiveAccountIsRejectedWithoutLedgerEntries() {
+		TestAccounts accounts = createTestAccounts("INR");
+		jdbcTemplate.update(
+				"UPDATE accounts SET status = 'INACTIVE' WHERE id = ?",
+				accounts.customerAccountId());
+
+		TransactionResponse transaction = transactionService.withdraw(
+				accounts.customerUserId(),
+				request(accounts.customerAccountId(), "10.00", "inactive-account"));
+
+		assertEquals(TransactionStatus.REJECTED, transaction.status());
+		assertEquals("ACCOUNT_NOT_ACTIVE", transaction.failureCode());
+		assertTrue(ledgerEntryRepository
+				.findByTransaction_IdOrderByIdAsc(transaction.id()).isEmpty());
+	}
+
+	@Test
+	void closedAccountIsRejectedWithoutLedgerEntries() {
+		TestAccounts accounts = createTestAccounts("INR");
+		accountService.closeAccount(
+				accounts.adminUserId(), accounts.customerAccountId());
+
+		TransactionResponse transaction = transactionService.deposit(
+				accounts.customerUserId(),
+				request(accounts.customerAccountId(), "10.00", "closed-account"));
+
+		assertEquals(TransactionStatus.REJECTED, transaction.status());
+		assertEquals("ACCOUNT_NOT_ACTIVE", transaction.failureCode());
+		assertTrue(ledgerEntryRepository
+				.findByTransaction_IdOrderByIdAsc(transaction.id()).isEmpty());
+	}
+
+	@Test
+	void customerCannotTransactOnAnotherCustomersAccount() {
+		TestAccounts firstCustomer = createTestAccounts("INR");
+		TestAccounts secondCustomer = createTestAccounts("INR");
+
+		assertThrows(AccountNotFoundException.class,
+				() -> transactionService.deposit(
+						firstCustomer.customerUserId(),
+						request(secondCustomer.customerAccountId(), "1.00", "foreign-account")));
+		assertEquals(0, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+				firstCustomer.customerUserId(), "foreign-account"));
+	}
+
+	@Test
+	void administratorCannotInitiateCustomerTransactions() {
+		TestAccounts accounts = createTestAccounts("INR");
+
+		assertThrows(AccessDeniedException.class,
+				() -> transactionService.deposit(
+						accounts.adminUserId(),
+						request(accounts.customerAccountId(), "1.00", "admin-transaction")));
+		assertEquals(0, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+				accounts.adminUserId(), "admin-transaction"));
+	}
+
+	@Test
+	void sameIdempotencyKeyAndRequestReturnsExistingTransaction() {
+		TestAccounts accounts = createTestAccounts("INR");
+		TransactionRequest request = request(
+				accounts.customerAccountId(), "100.00", "same-request");
+
+		TransactionResponse first = transactionService.deposit(
+				accounts.customerUserId(), request);
+		TransactionResponse replay = transactionService.deposit(
+				accounts.customerUserId(), request);
+
+		assertEquals(first.id(), replay.id());
+		assertEquals(first.referenceNumber(), replay.referenceNumber());
+		assertMoney("100.00", balance(accounts.customerAccountId()));
+		assertEquals(1, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+				accounts.customerUserId(), "same-request"));
+		assertEquals(2, ledgerEntryRepository
+				.findByTransaction_IdOrderByIdAsc(first.id()).size());
+	}
+
+	@Test
+	void sameIdempotencyKeyWithDifferentRequestIsRejected() {
+		TestAccounts accounts = createTestAccounts("INR");
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.customerAccountId(), "100.00", "different-request"));
+
+		assertThrows(IdempotencyKeyReuseException.class,
+				() -> transactionService.deposit(
+						accounts.customerUserId(),
+						request(accounts.customerAccountId(), "200.00", "different-request")));
+		assertMoney("100.00", balance(accounts.customerAccountId()));
+		assertEquals(1, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+				accounts.customerUserId(), "different-request"));
+	}
+
+	@Test
+	void missingSystemAccountRollsBackWithoutCreatingTransaction() {
+		TestAccounts accounts = createTestAccounts("QZX");
+
+		assertThrows(SystemAccountUnavailableException.class,
+				() -> transactionService.deposit(
+						accounts.customerUserId(),
+						request(accounts.customerAccountId(), "10.00", "missing-system")));
+		assertEquals(0, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+				accounts.customerUserId(), "missing-system"));
+		assertMoney("0.00", balance(accounts.customerAccountId()));
+	}
+
+	@Test
+	void technicalFailureRollsBackTransactionAndBothBalances() {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID systemAccountId = systemAccountId("INR");
+		BigDecimal systemBalanceBefore = balance(systemAccountId);
+		long ledgerCountBefore = ledgerEntryRepository.count();
+		doThrow(new DataIntegrityViolationException("simulated ledger failure"))
+				.when(ledgerEntryRepository).saveAllAndFlush(anyIterable());
+
+		assertThrows(DataIntegrityViolationException.class,
+				() -> transactionService.deposit(
+						accounts.customerUserId(),
+						request(accounts.customerAccountId(), "25.00", "rollback-test")));
+
+		assertMoney("0.00", balance(accounts.customerAccountId()));
+		assertMoney(systemBalanceBefore, balance(systemAccountId));
+		assertEquals(0, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+				accounts.customerUserId(), "rollback-test"));
+		assertEquals(ledgerCountBefore, ledgerEntryRepository.count());
+	}
+
+	@Test
+	void concurrentWithdrawalsCannotOverdrawCustomerAccount() throws Exception {
+		TestAccounts accounts = createTestAccounts("INR");
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.customerAccountId(), "1000.00", "concurrent-funding"));
+		CountDownLatch ready = new CountDownLatch(2);
+		CountDownLatch start = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+
+		try {
+			Future<TransactionResponse> first = executor.submit(() -> {
+				ready.countDown();
+				start.await();
+				return transactionService.withdraw(accounts.customerUserId(),
+						request(accounts.customerAccountId(), "700.00", "concurrent-one"));
+			});
+			Future<TransactionResponse> second = executor.submit(() -> {
+				ready.countDown();
+				start.await();
+				return transactionService.withdraw(accounts.customerUserId(),
+						request(accounts.customerAccountId(), "700.00", "concurrent-two"));
+			});
+			assertTrue(ready.await(10, TimeUnit.SECONDS));
+			start.countDown();
+
+			TransactionResponse firstResult = first.get(30, TimeUnit.SECONDS);
+			TransactionResponse secondResult = second.get(30, TimeUnit.SECONDS);
+
+			assertNotEquals(firstResult.status(), secondResult.status());
+			assertEquals(1, List.of(firstResult, secondResult).stream()
+					.filter(result -> result.status() == TransactionStatus.SUCCESS).count());
+			assertEquals(1, List.of(firstResult, secondResult).stream()
+					.filter(result -> result.status() == TransactionStatus.REJECTED).count());
+			assertMoney("300.00", balance(accounts.customerAccountId()));
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void concurrentDuplicateRequestsPostOnlyOnce() throws Exception {
+		TestAccounts accounts = createTestAccounts("INR");
+		CountDownLatch ready = new CountDownLatch(2);
+		CountDownLatch start = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		TransactionRequest request = request(
+				accounts.customerAccountId(), "100.00", "concurrent-idempotency");
+
+		try {
+			Future<TransactionResponse> first = executor.submit(() -> {
+				ready.countDown();
+				start.await();
+				return transactionService.deposit(accounts.customerUserId(), request);
+			});
+			Future<TransactionResponse> second = executor.submit(() -> {
+				ready.countDown();
+				start.await();
+				return transactionService.deposit(accounts.customerUserId(), request);
+			});
+			assertTrue(ready.await(10, TimeUnit.SECONDS));
+			start.countDown();
+
+			TransactionResponse firstResult = first.get(30, TimeUnit.SECONDS);
+			TransactionResponse secondResult = second.get(30, TimeUnit.SECONDS);
+
+			assertEquals(firstResult.id(), secondResult.id());
+			assertMoney("100.00", balance(accounts.customerAccountId()));
+			assertEquals(1, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+					accounts.customerUserId(), "concurrent-idempotency"));
+			assertEquals(2, ledgerEntryRepository
+					.findByTransaction_IdOrderByIdAsc(firstResult.id()).size());
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	private TestAccounts createTestAccounts(String currency) {
+		CustomerResponse customer = customerService.createCustomer(new CreateCustomerRequest(
+				"Test", "Customer", "transaction-" + UUID.randomUUID() + "@example.test",
+				"+14155552671", LocalDate.of(1990, 12, 10), null, null,
+				"Test City", null, "10000", "US"));
+		String passwordHash = passwordEncoder.encode(PASSWORD);
+		Role adminRole = roleRepository.findById("ADMIN").orElseThrow();
+		Role customerRole = roleRepository.findById("CUSTOMER").orElseThrow();
+		AppUser admin = appUserRepository.saveAndFlush(new AppUser(
+				null, "transaction-admin-" + UUID.randomUUID(), passwordHash, adminRole));
+		Customer customerEntity = customerRepository.findById(customer.id()).orElseThrow();
+		AppUser user = appUserRepository.saveAndFlush(new AppUser(
+				customerEntity,
+				"transaction-customer-" + UUID.randomUUID(),
+				passwordHash,
+				customerRole));
+		AccountResponse account = accountService.createAccount(
+				admin.getId(),
+				new CreateAccountRequest(customer.id(), AccountType.SAVINGS, currency));
+		return new TestAccounts(admin.getId(), user.getId(), account.id());
+	}
+
+	private UUID systemAccountId(String currency) {
+		return jdbcTemplate.queryForObject(
+				"""
+				SELECT id
+				FROM accounts
+				WHERE account_type_code = 'SYSTEM' AND currency = ?
+				ORDER BY id
+				LIMIT 1
+				""",
+				UUID.class,
+				currency);
+	}
+
+	private BigDecimal balance(UUID accountId) {
+		return jdbcTemplate.queryForObject(
+				"SELECT balance FROM accounts WHERE id = ?",
+				BigDecimal.class,
+				accountId);
+	}
+
+	private TransactionRequest request(UUID accountId, String amount, String key) {
+		return new TransactionRequest(
+				accountId, new BigDecimal(amount), "Integration test", key);
+	}
+
+	private void assertLedgerEntry(
+			LedgerEntry entry,
+			UUID accountId,
+			LedgerEntrySide side,
+			String amount,
+			BigDecimal balanceAfter) {
+		assertEquals(accountId, entry.getAccount().getId());
+		assertEquals(side, entry.getSide());
+		assertMoney(amount, entry.getAmount());
+		assertMoney(balanceAfter, entry.getBalanceAfter());
+	}
+
+	private void assertMoney(String expected, BigDecimal actual) {
+		assertMoney(new BigDecimal(expected), actual);
+	}
+
+	private void assertMoney(BigDecimal expected, BigDecimal actual) {
+		assertEquals(0, expected.compareTo(actual));
+	}
+
+	private record TestAccounts(
+			UUID adminUserId,
+			UUID customerUserId,
+			UUID customerAccountId) {
+	}
+}

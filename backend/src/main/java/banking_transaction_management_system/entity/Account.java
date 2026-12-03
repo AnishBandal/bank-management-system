@@ -125,6 +125,14 @@ public class Account {
 		closedAt = OffsetDateTime.now(ZoneOffset.UTC);
 	}
 
+	public void applyBalanceChange(BigDecimal change) {
+		BigDecimal updatedBalance = balance.add(change);
+		if (accountType != AccountType.SYSTEM && updatedBalance.signum() < 0) {
+			throw new IllegalStateException("A customer account balance cannot be negative.");
+		}
+		balance = updatedBalance;
+	}
+
 	public UUID getId() {
 		return id;
 	}
