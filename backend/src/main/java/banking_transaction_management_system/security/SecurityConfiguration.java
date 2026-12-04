@@ -36,7 +36,13 @@ public class SecurityConfiguration {
 								"/api/auth/register", "/api/auth/login", "/api/auth/refresh")
 						.permitAll()
 						.requestMatchers("/api/auth/me", "/api/auth/logout").authenticated()
-						.requestMatchers("/api/transactions/**").hasRole("CUSTOMER")
+						.requestMatchers(HttpMethod.POST,
+								"/api/transactions/deposit",
+								"/api/transactions/withdrawal",
+								"/api/transactions/transfer")
+						.hasRole("CUSTOMER")
+						.requestMatchers(HttpMethod.GET, "/api/transactions/**")
+						.hasAnyRole("ADMIN", "CUSTOMER")
 						.requestMatchers(HttpMethod.GET, "/api/accounts")
 						.hasRole("ADMIN")
 						.requestMatchers(HttpMethod.GET,

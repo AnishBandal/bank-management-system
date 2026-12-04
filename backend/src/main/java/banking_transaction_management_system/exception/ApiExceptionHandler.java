@@ -90,6 +90,13 @@ public class ApiExceptionHandler {
 				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
 	}
 
+	@ExceptionHandler(TransactionNotFoundException.class)
+	public ResponseEntity<ApiErrorResponse> handleTransactionNotFound(
+			TransactionNotFoundException exception) {
+		return ResponseEntity.status(HttpStatus.NOT_FOUND)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
 	@ExceptionHandler(SystemAccountUnavailableException.class)
 	public ResponseEntity<ApiErrorResponse> handleSystemAccountUnavailable(
 			SystemAccountUnavailableException exception) {

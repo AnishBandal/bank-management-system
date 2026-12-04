@@ -53,7 +53,7 @@ Example account creation request:
 }
 ```
 
-### Deposit and withdrawal API
+### Deposit, withdrawal, and transfer API
 
 Only an authenticated `CUSTOMER` can use these endpoints, and the account must belong to that customer and be `ACTIVE`. An `ADMIN` role does not grant permission to move customer funds.
 
@@ -87,6 +87,14 @@ Example transfer request:
 ```
 
 Transfers require two different ACTIVE accounts owned by the authenticated customer, with matching currencies. The service locks both accounts in ascending UUID order, checks available balance after locking, then updates both balances and writes the source DEBIT and destination CREDIT ledger entries atomically. Transfers do not use SYSTEM accounts. Deposits and withdrawals update the customer and currency-matched SYSTEM account in one PostgreSQL transaction. The ledger is append-only.
+
+### Transaction history and account statements
+
+- `GET /api/accounts/{accountId}/transactions` returns a page of transactions affecting a customer-owned account. It supports `page` (default `0`), `size` (default `20`, maximum `100`), `fromDate`, `toDate`, `type`, and `status`.
+- `GET /api/transactions/{transactionId}` returns transaction details to an ADMIN or to a CUSTOMER who owns the source or destination account.
+- `GET /api/accounts/{accountId}/statement?fromDate=2026-01-01&toDate=2026-01-31` downloads a UTF-8 CSV statement.
+
+History is sorted newest first and reports debit/credit from the requested account's perspective. Rejected transactions appear with no debit or credit because they did not post ledger entries. Date filters use UTC calendar days and include both selected dates. SYSTEM accounts are not available for history or statements. CSV fields are quoted and descriptions are escaped and protected against spreadsheet formula injection.
 
 PostgreSQL transaction integration tests commit financial entries, so they run only when `BTMS_TRANSACTION_TEST_DB_URL` points to a separate disposable database with the approved Revision 3 schema. Do not set it to a development or production database. Without this variable, those integration tests are skipped; the remaining Maven tests still run.
 
