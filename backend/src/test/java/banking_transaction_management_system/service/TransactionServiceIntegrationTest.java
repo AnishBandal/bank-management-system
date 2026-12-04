@@ -33,6 +33,7 @@ import banking_transaction_management_system.dto.AccountResponse;
 import banking_transaction_management_system.dto.CreateAccountRequest;
 import banking_transaction_management_system.dto.CreateCustomerRequest;
 import banking_transaction_management_system.dto.CustomerResponse;
+import banking_transaction_management_system.dto.ReverseTransactionRequest;
 import banking_transaction_management_system.dto.TransactionRequest;
 import banking_transaction_management_system.dto.TransactionResponse;
 import banking_transaction_management_system.dto.TransferRequest;
@@ -47,6 +48,7 @@ import banking_transaction_management_system.entity.TransactionType;
 import banking_transaction_management_system.exception.AccountNotFoundException;
 import banking_transaction_management_system.exception.IdempotencyKeyReuseException;
 import banking_transaction_management_system.exception.InvalidTransactionRequestException;
+import banking_transaction_management_system.exception.InvalidTransactionStateException;
 import banking_transaction_management_system.exception.SystemAccountUnavailableException;
 import banking_transaction_management_system.repository.AccountRepository;
 import banking_transaction_management_system.repository.AppUserRepository;
@@ -617,6 +619,152 @@ class TransactionServiceIntegrationTest {
 	}
 
 	@Test
+	void concurrentDuplicateReversalsPostOnlyOnce() throws Exception {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID destinationAccountId = createAdditionalAccount(accounts, "INR");
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.customerAccountId(), "100.00", "reversal-duplicate-funding"));
+		TransactionResponse original = transactionService.transfer(
+				accounts.customerUserId(),
+				transferRequest(accounts.customerAccountId(), destinationAccountId,
+						"40.00", "reversal-duplicate-original"));
+		ReverseTransactionRequest request =
+				reversalRequest("Duplicate request", "reversal-duplicate-key");
+		CountDownLatch ready = new CountDownLatch(2);
+		CountDownLatch start = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+
+		try {
+			Future<TransactionResponse> first = executor.submit(() -> {
+				ready.countDown();
+				start.await();
+				return transactionService.reverse(
+						accounts.customerUserId(), original.id(), request);
+			});
+			Future<TransactionResponse> second = executor.submit(() -> {
+				ready.countDown();
+				start.await();
+				return transactionService.reverse(
+						accounts.customerUserId(), original.id(), request);
+			});
+			assertTrue(ready.await(10, TimeUnit.SECONDS));
+			start.countDown();
+
+			TransactionResponse firstResult = first.get(30, TimeUnit.SECONDS);
+			TransactionResponse secondResult = second.get(30, TimeUnit.SECONDS);
+
+			assertEquals(firstResult.id(), secondResult.id());
+			assertEquals(TransactionType.REVERSAL, firstResult.type());
+			assertEquals(TransactionStatus.SUCCESS, firstResult.status());
+			assertMoney("100.00", balance(accounts.customerAccountId()));
+			assertMoney("0.00", balance(destinationAccountId));
+			assertEquals(1, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+					accounts.customerUserId(), "reversal-duplicate-key"));
+			assertEquals(2, ledgerEntryRepository
+					.findByTransaction_IdOrderByIdAsc(firstResult.id()).size());
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void concurrentReversalsOfOneTransactionAllowOnlyOneSuccess() throws Exception {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID destinationAccountId = createAdditionalAccount(accounts, "INR");
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.customerAccountId(), "100.00", "reversal-race-funding"));
+		TransactionResponse original = transactionService.transfer(
+				accounts.customerUserId(),
+				transferRequest(accounts.customerAccountId(), destinationAccountId,
+						"40.00", "reversal-race-original"));
+		CountDownLatch ready = new CountDownLatch(2);
+		CountDownLatch start = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+
+		try {
+			Future<Object> first = executor.submit(() -> attemptReversal(
+					accounts.customerUserId(), original.id(), "reversal-race-one",
+					ready, start));
+			Future<Object> second = executor.submit(() -> attemptReversal(
+					accounts.customerUserId(), original.id(), "reversal-race-two",
+					ready, start));
+			assertTrue(ready.await(10, TimeUnit.SECONDS));
+			start.countDown();
+
+			List<Object> results = List.of(
+					first.get(30, TimeUnit.SECONDS),
+					second.get(30, TimeUnit.SECONDS));
+			assertEquals(1, results.stream()
+					.filter(TransactionResponse.class::isInstance).count());
+			assertEquals(1, results.stream()
+					.filter(InvalidTransactionStateException.class::isInstance).count());
+			TransactionResponse successful = results.stream()
+					.filter(TransactionResponse.class::isInstance)
+					.map(TransactionResponse.class::cast)
+					.findFirst()
+					.orElseThrow();
+			assertEquals(TransactionStatus.SUCCESS, successful.status());
+			assertMoney("100.00", balance(accounts.customerAccountId()));
+			assertMoney("0.00", balance(destinationAccountId));
+			assertEquals(1, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+					accounts.customerUserId(), successful.idempotencyKey()));
+			assertEquals(2, ledgerEntryRepository
+					.findByTransaction_IdOrderByIdAsc(successful.id()).size());
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void concurrentReversalsWithOverlappingAccountsDoNotDeadlock() throws Exception {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID otherAccountId = createAdditionalAccount(accounts, "INR");
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.customerAccountId(), "100.00", "reversal-overlap-fund-one"));
+		transactionService.deposit(accounts.customerUserId(),
+				request(otherAccountId, "100.00", "reversal-overlap-fund-two"));
+		TransactionResponse forward = transactionService.transfer(
+				accounts.customerUserId(),
+				transferRequest(accounts.customerAccountId(), otherAccountId,
+						"50.00", "reversal-overlap-forward"));
+		TransactionResponse backward = transactionService.transfer(
+				accounts.customerUserId(),
+				transferRequest(otherAccountId, accounts.customerAccountId(),
+						"25.00", "reversal-overlap-backward"));
+		CountDownLatch ready = new CountDownLatch(2);
+		CountDownLatch start = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+
+		try {
+			Future<TransactionResponse> reverseForward = executor.submit(() -> {
+				ready.countDown();
+				start.await();
+				return transactionService.reverse(
+						accounts.customerUserId(), forward.id(),
+						reversalRequest("Reverse forward transfer", "reversal-overlap-one"));
+			});
+			Future<TransactionResponse> reverseBackward = executor.submit(() -> {
+				ready.countDown();
+				start.await();
+				return transactionService.reverse(
+						accounts.customerUserId(), backward.id(),
+						reversalRequest("Reverse backward transfer", "reversal-overlap-two"));
+			});
+			assertTrue(ready.await(10, TimeUnit.SECONDS));
+			start.countDown();
+
+			assertEquals(TransactionStatus.SUCCESS,
+					reverseForward.get(30, TimeUnit.SECONDS).status());
+			assertEquals(TransactionStatus.SUCCESS,
+					reverseBackward.get(30, TimeUnit.SECONDS).status());
+			assertMoney("100.00", balance(accounts.customerAccountId()));
+			assertMoney("100.00", balance(otherAccountId));
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
 	void concurrentTransfersWithOverlappingAccountsDoNotDeadlock() throws Exception {
 		TestAccounts accounts = createTestAccounts("INR");
 		UUID otherAccountId = createAdditionalAccount(accounts, "INR");
@@ -682,6 +830,53 @@ class TransactionServiceIntegrationTest {
 		assertEquals(0, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
 				accounts.customerUserId(), "transfer-rollback"));
 		assertEquals(ledgerCountBefore, ledgerEntryRepository.count());
+	}
+
+	@Test
+	void reversalFailureDuringLedgerWriteRollsBackBalancesAndTransaction() {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID destinationAccountId = createAdditionalAccount(accounts, "INR");
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.customerAccountId(), "100.00", "reversal-rollback-funding"));
+		TransactionResponse original = transactionService.transfer(
+				accounts.customerUserId(),
+				transferRequest(accounts.customerAccountId(), destinationAccountId,
+						"40.00", "reversal-rollback-original"));
+		BigDecimal sourceBefore = balance(accounts.customerAccountId());
+		BigDecimal destinationBefore = balance(destinationAccountId);
+		long ledgerCountBefore = ledgerEntryRepository.count();
+		doThrow(new DataIntegrityViolationException("simulated ledger failure"))
+				.when(ledgerEntryRepository).saveAllAndFlush(anyIterable());
+
+		assertThrows(DataIntegrityViolationException.class,
+				() -> transactionService.reverse(
+						accounts.customerUserId(),
+						original.id(),
+						reversalRequest("Rollback test", "reversal-rollback")));
+
+		assertMoney(sourceBefore, balance(accounts.customerAccountId()));
+		assertMoney(destinationBefore, balance(destinationAccountId));
+		assertEquals(0, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+				accounts.customerUserId(), "reversal-rollback"));
+		assertEquals(ledgerCountBefore, ledgerEntryRepository.count());
+		assertEquals(2, ledgerEntryRepository
+				.findByTransaction_IdOrderByIdAsc(original.id()).size());
+	}
+
+	private Object attemptReversal(
+			UUID userId,
+			UUID transactionId,
+			String key,
+			CountDownLatch ready,
+			CountDownLatch start) throws InterruptedException {
+		ready.countDown();
+		start.await();
+		try {
+			return transactionService.reverse(
+					userId, transactionId, reversalRequest("Concurrent reversal", key));
+		} catch (InvalidTransactionStateException exception) {
+			return exception;
+		}
 	}
 
 	private TestAccounts createTestAccounts(String currency) {
@@ -750,6 +945,10 @@ class TransactionServiceIntegrationTest {
 				new BigDecimal(amount),
 				"Integration test transfer",
 				key);
+	}
+
+	private ReverseTransactionRequest reversalRequest(String description, String key) {
+		return new ReverseTransactionRequest(description, key);
 	}
 
 	private void assertLedgerEntry(

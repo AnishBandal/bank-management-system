@@ -39,7 +39,8 @@ public class SecurityConfiguration {
 						.requestMatchers(HttpMethod.POST,
 								"/api/transactions/deposit",
 								"/api/transactions/withdrawal",
-								"/api/transactions/transfer")
+								"/api/transactions/transfer",
+								"/api/transactions/*/reverse")
 						.hasRole("CUSTOMER")
 						.requestMatchers(HttpMethod.GET, "/api/transactions/**")
 						.hasAnyRole("ADMIN", "CUSTOMER")

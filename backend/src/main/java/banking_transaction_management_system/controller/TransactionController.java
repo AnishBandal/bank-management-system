@@ -7,11 +7,13 @@ import jakarta.validation.Valid;
 
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import banking_transaction_management_system.dto.ReverseTransactionRequest;
 import banking_transaction_management_system.dto.TransactionRequest;
 import banking_transaction_management_system.dto.TransactionResponse;
 import banking_transaction_management_system.dto.TransferRequest;
@@ -50,6 +52,15 @@ public class TransactionController {
 			@Valid @RequestBody TransferRequest request) {
 		return transactionResponse(
 				transactionService.transfer(userId(principal), request));
+	}
+
+	@PostMapping("/{transactionId}/reverse")
+	public ResponseEntity<TransactionResponse> reverse(
+			Principal principal,
+			@PathVariable UUID transactionId,
+			@Valid @RequestBody ReverseTransactionRequest request) {
+		return transactionResponse(
+				transactionService.reverse(userId(principal), transactionId, request));
 	}
 
 	private UUID userId(Principal principal) {

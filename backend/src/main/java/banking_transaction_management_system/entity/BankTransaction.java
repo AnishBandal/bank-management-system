@@ -106,6 +106,21 @@ public class BankTransaction {
 			AppUser initiatedByUser,
 			String idempotencyKey,
 			String requestHash) {
+		this(type, amount, currency, sourceAccount, destinationAccount, description,
+				initiatedByUser, idempotencyKey, requestHash, null);
+	}
+
+	public BankTransaction(
+			TransactionType type,
+			BigDecimal amount,
+			String currency,
+			Account sourceAccount,
+			Account destinationAccount,
+			String description,
+			AppUser initiatedByUser,
+			String idempotencyKey,
+			String requestHash,
+			UUID reversesTransactionId) {
 		this.type = type;
 		this.status = TransactionStatus.PENDING;
 		this.amount = amount;
@@ -116,6 +131,7 @@ public class BankTransaction {
 		this.initiatedByUser = initiatedByUser;
 		this.idempotencyKey = idempotencyKey;
 		this.requestHash = requestHash;
+		this.reversesTransactionId = reversesTransactionId;
 		this.attemptCount = 1;
 	}
 
@@ -198,6 +214,10 @@ public class BankTransaction {
 
 	public String getRequestHash() {
 		return requestHash;
+	}
+
+	public UUID getReversesTransactionId() {
+		return reversesTransactionId;
 	}
 
 	public String getFailureCode() {

@@ -1,5 +1,6 @@
 package banking_transaction_management_system.repository;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -20,10 +21,17 @@ public interface AccountRepository extends JpaRepository<Account, UUID> {
 
 	boolean existsByAccountNumber(String accountNumber);
 
-	@Lock(LockModeType.PESSIMISTIC_WRITE)
-	Optional<Account> findFirstByAccountTypeAndCurrencyOrderByIdAsc(
-			AccountType accountType,
-			String currency);
+	@Query("""
+			select account.id
+			from Account account
+			where account.accountType = :accountType
+			  and account.currency = :currency
+			order by account.id
+			""")
+	List<UUID> findSystemAccountIdsByCurrency(
+			@Param("accountType") AccountType accountType,
+			@Param("currency") String currency,
+			Pageable pageable);
 
 	@Query("""
 			select account
@@ -76,4 +84,8 @@ public interface AccountRepository extends JpaRepository<Account, UUID> {
 	Optional<Account> findCustomerAccountByIdForUpdate(
 			@Param("accountId") UUID accountId,
 			@Param("systemType") AccountType systemType);
+
+	@Lock(LockModeType.PESSIMISTIC_WRITE)
+	@Query("select account from Account account where account.id = :accountId")
+	Optional<Account> findAccountByIdForUpdate(@Param("accountId") UUID accountId);
 }

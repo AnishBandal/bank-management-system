@@ -21,6 +21,7 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import banking_transaction_management_system.dto.ReverseTransactionRequest;
 import banking_transaction_management_system.dto.TransactionRequest;
 import banking_transaction_management_system.dto.TransactionResponse;
 import banking_transaction_management_system.dto.TransferRequest;
@@ -168,6 +169,49 @@ class TransactionControllerTest {
 	}
 
 	@Test
+	void reversalDelegatesAuthenticatedUserAndReturnsTransactionDetails() throws Exception {
+		when(transactionService.reverse(
+				USER_ID,
+				TRANSACTION_ID,
+				new ReverseTransactionRequest("Incorrect transaction", "reverse-1")))
+				.thenReturn(new TransactionResponse(
+						TRANSACTION_ID,
+						789L,
+						TransactionType.REVERSAL,
+						TransactionStatus.SUCCESS,
+						new BigDecimal("100.00"),
+						"INR",
+						ACCOUNT_ID,
+						UUID.randomUUID(),
+						"Incorrect transaction",
+						"reverse-1",
+						null,
+						null,
+						OffsetDateTime.now(ZoneOffset.UTC),
+						OffsetDateTime.now(ZoneOffset.UTC)));
+
+		mockMvc.perform(post("/api/transactions/{transactionId}/reverse", TRANSACTION_ID)
+						.contentType("application/json")
+						.content("""
+								{
+								  "description": "Incorrect transaction",
+								  "idempotencyKey": "reverse-1"
+								}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.id").value(TRANSACTION_ID.toString()))
+				.andExpect(jsonPath("$.type").value("REVERSAL"))
+				.andExpect(jsonPath("$.status").value("SUCCESS"))
+				.andExpect(jsonPath("$.amount").value(100.00))
+				.andExpect(jsonPath("$.description").value("Incorrect transaction"));
+
+		verify(transactionService).reverse(
+				USER_ID,
+				TRANSACTION_ID,
+				new ReverseTransactionRequest("Incorrect transaction", "reverse-1"));
+	}
+
+	@Test
 	void rejectedBusinessRequestReturnsUnprocessableEntity() throws Exception {
 		when(transactionService.withdraw(
 				USER_ID, new TransactionRequest(
@@ -261,6 +305,36 @@ class TransactionControllerTest {
 								}
 								""".formatted(ACCOUNT_ID, TRANSACTION_ID)))
 				.andExpect(status().isForbidden());
+
+		verifyNoInteractions(transactionService);
+	}
+
+	@Test
+	@WithMockUser(username = "aa3f65f3-9377-4e8f-a189-37cf318c96a0", roles = "ADMIN")
+	void adminCannotInitiateReversals() throws Exception {
+		mockMvc.perform(post("/api/transactions/{transactionId}/reverse", TRANSACTION_ID)
+						.contentType("application/json")
+						.content("""
+								{
+								  "idempotencyKey": "admin-reversal"
+								}
+								"""))
+				.andExpect(status().isForbidden());
+
+		verifyNoInteractions(transactionService);
+	}
+
+	@Test
+	void reversalRequiresAnIdempotencyKey() throws Exception {
+		mockMvc.perform(post("/api/transactions/{transactionId}/reverse", TRANSACTION_ID)
+						.contentType("application/json")
+						.content("""
+								{
+								  "description": "Missing key"
+								}
+								"""))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.message").value("Request validation failed."));
 
 		verifyNoInteractions(transactionService);
 	}

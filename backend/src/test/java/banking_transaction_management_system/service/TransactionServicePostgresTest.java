@@ -2,6 +2,7 @@ package banking_transaction_management_system.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyIterable;
@@ -28,11 +29,14 @@ import banking_transaction_management_system.dto.AccountResponse;
 import banking_transaction_management_system.dto.CreateAccountRequest;
 import banking_transaction_management_system.dto.CreateCustomerRequest;
 import banking_transaction_management_system.dto.CustomerResponse;
+import banking_transaction_management_system.dto.ReverseTransactionRequest;
 import banking_transaction_management_system.dto.TransactionRequest;
 import banking_transaction_management_system.dto.TransactionResponse;
 import banking_transaction_management_system.dto.TransferRequest;
+import banking_transaction_management_system.entity.Account;
 import banking_transaction_management_system.entity.AccountType;
 import banking_transaction_management_system.entity.AppUser;
+import banking_transaction_management_system.entity.BankTransaction;
 import banking_transaction_management_system.entity.Customer;
 import banking_transaction_management_system.entity.LedgerEntry;
 import banking_transaction_management_system.entity.LedgerEntrySide;
@@ -42,6 +46,8 @@ import banking_transaction_management_system.entity.TransactionType;
 import banking_transaction_management_system.exception.AccountNotFoundException;
 import banking_transaction_management_system.exception.IdempotencyKeyReuseException;
 import banking_transaction_management_system.exception.InvalidTransactionRequestException;
+import banking_transaction_management_system.exception.InvalidTransactionStateException;
+import banking_transaction_management_system.exception.TransactionNotFoundException;
 import banking_transaction_management_system.repository.AccountRepository;
 import banking_transaction_management_system.repository.AppUserRepository;
 import banking_transaction_management_system.repository.BankTransactionRepository;
@@ -162,6 +168,254 @@ class TransactionServicePostgresTest {
 				LedgerEntrySide.DEBIT, "125.00", new BigDecimal("375.00"));
 		assertLedgerEntry(entries.get(1), destinationAccountId,
 				LedgerEntrySide.CREDIT, "125.00", new BigDecimal("125.00"));
+	}
+
+	@Test
+	void depositReversalRestoresBalancesAndLeavesOriginalLedgerUntouched() {
+		TestAccounts accounts = createTestAccounts();
+		UUID systemId = systemAccountId();
+		BigDecimal systemBalanceBefore = balance(systemId);
+		TransactionResponse deposit = transactionService.deposit(
+				accounts.customerUserId(),
+				request(accounts.accountId(), "250.00", "reversal-deposit"));
+		List<LedgerEntry> originalEntries =
+				ledgerEntryRepository.findByTransaction_IdOrderByIdAsc(deposit.id());
+
+		TransactionResponse reversal = transactionService.reverse(
+				accounts.customerUserId(),
+				deposit.id(),
+				reversalRequest("Deposit correction", "reverse-deposit"));
+		checkDeferredConstraints();
+
+		assertEquals(TransactionType.REVERSAL, reversal.type());
+		assertEquals(TransactionStatus.SUCCESS, reversal.status());
+		assertEquals(accounts.accountId(), reversal.sourceAccountId());
+		assertEquals(systemId, reversal.destinationAccountId());
+		assertEquals("INR", reversal.currency());
+		assertMoney("250.00", reversal.amount());
+		assertMoney("0.00", balance(accounts.accountId()));
+		assertMoney(systemBalanceBefore, balance(systemId));
+		List<LedgerEntry> reversalEntries =
+				ledgerEntryRepository.findByTransaction_IdOrderByIdAsc(reversal.id());
+		assertEquals(2, reversalEntries.size());
+		assertLedgerEntry(reversalEntries.get(0), accounts.accountId(),
+				LedgerEntrySide.DEBIT, "250.00", new BigDecimal("0.00"));
+		assertLedgerEntry(reversalEntries.get(1), systemId,
+				LedgerEntrySide.CREDIT, "250.00", systemBalanceBefore);
+		assertEquals(2, originalEntries.size());
+		assertLedgerEntry(originalEntries.get(0), systemId,
+				LedgerEntrySide.DEBIT, "250.00",
+				systemBalanceBefore.subtract(new BigDecimal("250.00")));
+		assertLedgerEntry(originalEntries.get(1), accounts.accountId(),
+				LedgerEntrySide.CREDIT, "250.00", new BigDecimal("250.00"));
+		BankTransaction original = transactionRepository.findById(deposit.id()).orElseThrow();
+		assertEquals(TransactionType.DEPOSIT, original.getType());
+		assertEquals(TransactionStatus.SUCCESS, original.getStatus());
+		assertEquals(systemId, original.getSourceAccount().getId());
+		assertEquals(accounts.accountId(), original.getDestinationAccount().getId());
+		assertMoney("250.00", original.getAmount());
+		assertNull(original.getReversesTransactionId());
+		assertEquals(deposit.id(), transactionRepository.findById(reversal.id())
+				.orElseThrow().getReversesTransactionId());
+	}
+
+	@Test
+	void withdrawalAndTransferReversalsUseSwappedAccountsAndRestoreBalances() {
+		TestAccounts accounts = createTestAccounts();
+		UUID systemId = systemAccountId();
+		BigDecimal systemBalanceBefore = balance(systemId);
+		UUID destinationAccountId = createAdditionalAccount(accounts);
+
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.accountId(), "400.00", "reversal-funding"));
+		TransactionResponse withdrawal = transactionService.withdraw(
+				accounts.customerUserId(),
+				request(accounts.accountId(), "125.00", "reversal-withdrawal"));
+		TransactionResponse withdrawalReversal = transactionService.reverse(
+				accounts.customerUserId(),
+				withdrawal.id(),
+				reversalRequest("Withdrawal correction", "reverse-withdrawal"));
+		assertEquals(systemId, withdrawalReversal.sourceAccountId());
+		assertEquals(accounts.accountId(), withdrawalReversal.destinationAccountId());
+		assertMoney("400.00", balance(accounts.accountId()));
+		assertMoney(systemBalanceBefore.subtract(new BigDecimal("400.00")), balance(systemId));
+		List<LedgerEntry> withdrawalReversalEntries =
+				ledgerEntryRepository.findByTransaction_IdOrderByIdAsc(
+						withdrawalReversal.id());
+		assertEquals(2, withdrawalReversalEntries.size());
+		assertLedgerEntry(withdrawalReversalEntries.get(0), systemId,
+				LedgerEntrySide.DEBIT, "125.00",
+				systemBalanceBefore.subtract(new BigDecimal("400.00")));
+		assertLedgerEntry(withdrawalReversalEntries.get(1), accounts.accountId(),
+				LedgerEntrySide.CREDIT, "125.00", new BigDecimal("400.00"));
+
+		TransactionResponse transfer = transactionService.transfer(
+				accounts.customerUserId(),
+				transferRequest(accounts.accountId(), destinationAccountId,
+						"75.00", "reversal-transfer"));
+		TransactionResponse transferReversal = transactionService.reverse(
+				accounts.customerUserId(),
+				transfer.id(),
+				reversalRequest("Transfer correction", "reverse-transfer"));
+		checkDeferredConstraints();
+
+		assertEquals(destinationAccountId, transferReversal.sourceAccountId());
+		assertEquals(accounts.accountId(), transferReversal.destinationAccountId());
+		assertMoney("400.00", balance(accounts.accountId()));
+		assertMoney("0.00", balance(destinationAccountId));
+		List<LedgerEntry> transferReversalEntries =
+				ledgerEntryRepository.findByTransaction_IdOrderByIdAsc(
+						transferReversal.id());
+		assertEquals(2, transferReversalEntries.size());
+		assertLedgerEntry(transferReversalEntries.get(0), destinationAccountId,
+				LedgerEntrySide.DEBIT, "75.00", new BigDecimal("0.00"));
+		assertLedgerEntry(transferReversalEntries.get(1), accounts.accountId(),
+				LedgerEntrySide.CREDIT, "75.00", new BigDecimal("400.00"));
+	}
+
+	@Test
+	void reversalReplaysIdempotentlyAndRejectsIneligibleOrUnauthorizedRequests() {
+		TestAccounts accounts = createTestAccounts();
+		TestAccounts anotherCustomer = createTestAccounts();
+		TransactionResponse deposit = transactionService.deposit(
+				anotherCustomer.customerUserId(),
+				request(anotherCustomer.accountId(), "40.00", "foreign-reversal-funding"));
+
+		assertThrows(TransactionNotFoundException.class,
+				() -> transactionService.reverse(
+						accounts.customerUserId(),
+						deposit.id(),
+						reversalRequest("Unauthorized", "foreign-reversal")));
+		assertThrows(org.springframework.security.access.AccessDeniedException.class,
+				() -> transactionService.reverse(
+						accounts.adminUserId(),
+						deposit.id(),
+						reversalRequest("Admin attempt", "admin-reversal")));
+
+		TransactionResponse customerDeposit = transactionService.deposit(
+				accounts.customerUserId(),
+				request(accounts.accountId(), "40.00", "owned-reversal-funding"));
+		ReverseTransactionRequest reversalRequest =
+				reversalRequest("Correction", "reversal-idempotency");
+		TransactionResponse reversal = transactionService.reverse(
+				accounts.customerUserId(), customerDeposit.id(), reversalRequest);
+		TransactionResponse replay = transactionService.reverse(
+				accounts.customerUserId(), customerDeposit.id(), reversalRequest);
+		checkDeferredConstraints();
+
+		assertEquals(reversal.id(), replay.id());
+		assertEquals(1, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+				accounts.customerUserId(), "reversal-idempotency"));
+		assertEquals(2, ledgerEntryRepository
+				.findByTransaction_IdOrderByIdAsc(reversal.id()).size());
+		assertThrows(IdempotencyKeyReuseException.class,
+				() -> transactionService.reverse(
+						accounts.customerUserId(),
+						customerDeposit.id(),
+						reversalRequest("Different description", "reversal-idempotency")));
+		assertThrows(InvalidTransactionStateException.class,
+				() -> transactionService.reverse(
+						accounts.customerUserId(),
+						customerDeposit.id(),
+						reversalRequest("Second reversal", "second-reversal")));
+		assertThrows(InvalidTransactionStateException.class,
+				() -> transactionService.reverse(
+						accounts.customerUserId(),
+						reversal.id(),
+						reversalRequest("Reverse a reversal", "reverse-reversal")));
+	}
+
+	@Test
+	void reversalRejectsInsufficientOrInactiveAccountWithoutLedgerEntries() {
+		TestAccounts accounts = createTestAccounts();
+		UUID destinationAccountId = createAdditionalAccount(accounts);
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.accountId(), "80.00", "reversal-spend-funding"));
+		TransactionResponse transfer = transactionService.transfer(
+				accounts.customerUserId(),
+				transferRequest(accounts.accountId(), destinationAccountId,
+						"30.00", "reversal-spend-transfer"));
+		transactionService.withdraw(accounts.customerUserId(),
+				request(destinationAccountId, "30.00", "reversal-spend-destination"));
+		BigDecimal sourceBefore = balance(accounts.accountId());
+		BigDecimal destinationBefore = balance(destinationAccountId);
+
+		TransactionResponse insufficient = transactionService.reverse(
+				accounts.customerUserId(),
+				transfer.id(),
+				reversalRequest("Insufficient funds", "reversal-insufficient"));
+
+		assertEquals(TransactionStatus.REJECTED, insufficient.status());
+		assertEquals("INSUFFICIENT_FUNDS", insufficient.failureCode());
+		assertMoney(sourceBefore, balance(accounts.accountId()));
+		assertMoney(destinationBefore, balance(destinationAccountId));
+		assertTrue(ledgerEntryRepository
+				.findByTransaction_IdOrderByIdAsc(insufficient.id()).isEmpty());
+
+		UUID inactiveAccountId = createAdditionalAccount(accounts);
+		TransactionResponse deposit = transactionService.deposit(
+				accounts.customerUserId(),
+				request(inactiveAccountId, "10.00", "reversal-inactive-funding"));
+		accountService.freezeAccount(accounts.adminUserId(), inactiveAccountId);
+		BigDecimal inactiveBalanceBefore = balance(inactiveAccountId);
+		TransactionResponse inactive = transactionService.reverse(
+				accounts.customerUserId(),
+				deposit.id(),
+				reversalRequest("Inactive account", "reversal-inactive"));
+		checkDeferredConstraints();
+
+		assertEquals(TransactionStatus.REJECTED, inactive.status());
+		assertEquals("ACCOUNT_NOT_ACTIVE", inactive.failureCode());
+		assertMoney(inactiveBalanceBefore, balance(inactiveAccountId));
+		assertTrue(ledgerEntryRepository
+				.findByTransaction_IdOrderByIdAsc(inactive.id()).isEmpty());
+	}
+
+	@Test
+	void unsuccessfulTransactionCannotBeReversed() {
+		TestAccounts accounts = createTestAccounts();
+		TransactionResponse rejected = transactionService.withdraw(
+				accounts.customerUserId(),
+				request(accounts.accountId(), "10.00", "reversal-rejected-original"));
+
+		assertEquals(TransactionStatus.REJECTED, rejected.status());
+		assertThrows(InvalidTransactionStateException.class,
+				() -> transactionService.reverse(
+						accounts.customerUserId(),
+						rejected.id(),
+						reversalRequest("Rejected transaction", "reverse-rejected")));
+	}
+
+	@Test
+	void successfulTransactionCannotHaveTwoActiveReversalsInDatabase() {
+		TestAccounts accounts = createTestAccounts();
+		TransactionResponse deposit = transactionService.deposit(
+				accounts.customerUserId(),
+				request(accounts.accountId(), "25.00", "unique-reversal-funding"));
+		transactionService.reverse(
+				accounts.customerUserId(),
+				deposit.id(),
+				reversalRequest("First reversal", "unique-reversal-first"));
+		checkDeferredConstraints();
+
+		BankTransaction original = transactionRepository.findById(deposit.id()).orElseThrow();
+		Account source = accountRepository.findById(original.getDestinationAccount().getId())
+				.orElseThrow();
+		Account destination = accountRepository.findById(original.getSourceAccount().getId())
+				.orElseThrow();
+		AppUser user = appUserRepository.findById(accounts.customerUserId()).orElseThrow();
+		assertThrows(DataIntegrityViolationException.class,
+				() -> transactionRepository.saveAndFlush(new BankTransaction(
+						TransactionType.REVERSAL,
+						original.getAmount(),
+						original.getCurrency(),
+						source,
+						destination,
+						"Duplicate reversal",
+						user,
+						"unique-reversal-duplicate",
+						"a".repeat(64),
+						original.getId())));
 	}
 
 	@Test
@@ -420,6 +674,10 @@ class TransactionServicePostgresTest {
 			String key) {
 		return new TransferRequest(
 				sourceAccountId, destinationAccountId, new BigDecimal(amount), null, key);
+	}
+
+	private ReverseTransactionRequest reversalRequest(String description, String key) {
+		return new ReverseTransactionRequest(description, key);
 	}
 
 	private void checkDeferredConstraints() {

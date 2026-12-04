@@ -88,6 +88,14 @@ Example transfer request:
 
 Transfers require two different ACTIVE accounts owned by the authenticated customer, with matching currencies. The service locks both accounts in ascending UUID order, checks available balance after locking, then updates both balances and writes the source DEBIT and destination CREDIT ledger entries atomically. Transfers do not use SYSTEM accounts. Deposits and withdrawals update the customer and currency-matched SYSTEM account in one PostgreSQL transaction. The ledger is append-only.
 
+### Transaction reversals
+
+- `POST /api/transactions/{transactionId}/reverse` is available only to authenticated CUSTOMER users.
+- The request accepts an optional `description` and a required `idempotencyKey`; reversals always use the full original amount.
+- Only a successful, not-yet-reversed non-reversal transaction can be reversed by a customer who owns every customer account involved. ADMIN users cannot initiate reversals.
+
+The service locks the original transaction and both accounts, with account locks acquired in ascending UUID order. A reversal swaps the original source and destination, posts one DEBIT and one CREDIT, and updates both balances atomically. Reversals of deposits and withdrawals use the same SYSTEM account involved in the original transaction. If the account funding the reversal is inactive or lacks sufficient customer funds, the reversal is returned as `REJECTED` without ledger entries or balance changes. Matching idempotent requests replay the existing reversal; reusing a key with different request data returns a conflict.
+
 ### Transaction history and account statements
 
 - `GET /api/accounts/{accountId}/transactions` returns a page of transactions affecting a customer-owned account. It supports `page` (default `0`), `size` (default `20`, maximum `100`), `fromDate`, `toDate`, `type`, and `status`.
