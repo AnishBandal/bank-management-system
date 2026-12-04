@@ -1,6 +1,7 @@
 package banking_transaction_management_system.controller;
 
 import java.net.URI;
+import java.security.Principal;
 import java.util.UUID;
 
 import jakarta.validation.Valid;
@@ -35,8 +36,9 @@ public class CustomerController {
 
 	@PostMapping
 	public ResponseEntity<CustomerResponse> createCustomer(
+			Principal principal,
 			@Valid @RequestBody CreateCustomerRequest request) {
-		CustomerResponse customer = customerService.createCustomer(request);
+		CustomerResponse customer = customerService.createCustomer(userId(principal), request);
 		return ResponseEntity.created(URI.create("/api/customers/" + customer.id()))
 				.body(customer);
 	}
@@ -61,15 +63,21 @@ public class CustomerController {
 
 	@PutMapping("/{id}")
 	public CustomerResponse updateCustomer(
+			Principal principal,
 			@PathVariable UUID id,
 			@Valid @RequestBody UpdateCustomerRequest request) {
-		return customerService.updateCustomer(id, request);
+		return customerService.updateCustomer(userId(principal), id, request);
 	}
 
 	@PatchMapping("/{id}/status")
 	public CustomerResponse updateCustomerStatus(
+			Principal principal,
 			@PathVariable UUID id,
 			@Valid @RequestBody UpdateCustomerStatusRequest request) {
-		return customerService.updateCustomerStatus(id, request.status());
+		return customerService.updateCustomerStatus(userId(principal), id, request.status());
+	}
+
+	private UUID userId(Principal principal) {
+		return UUID.fromString(principal.getName());
 	}
 }

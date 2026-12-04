@@ -1,5 +1,6 @@
 package banking_transaction_management_system.service;
 
+import java.util.Map;
 import java.util.UUID;
 
 import org.hibernate.exception.ConstraintViolationException;
@@ -13,6 +14,9 @@ import org.springframework.transaction.annotation.Transactional;
 import banking_transaction_management_system.dto.CreateCustomerRequest;
 import banking_transaction_management_system.dto.CustomerResponse;
 import banking_transaction_management_system.dto.UpdateCustomerRequest;
+import banking_transaction_management_system.entity.AuditEntityType;
+import banking_transaction_management_system.entity.AuditEventType;
+import banking_transaction_management_system.entity.AuditOutcome;
 import banking_transaction_management_system.entity.Customer;
 import banking_transaction_management_system.entity.CustomerStatus;
 import banking_transaction_management_system.exception.CustomerNotFoundException;
@@ -27,13 +31,22 @@ public class CustomerService {
 	private static final String EMAIL_UNIQUE_INDEX = "uq_customers_email_lower";
 
 	private final CustomerRepository customerRepository;
+	private final AuditService auditService;
 
-	public CustomerService(CustomerRepository customerRepository) {
+	public CustomerService(CustomerRepository customerRepository, AuditService auditService) {
 		this.customerRepository = customerRepository;
+		this.auditService = auditService;
 	}
 
 	@Transactional
 	public CustomerResponse createCustomer(CreateCustomerRequest request) {
+		return createCustomer(null, request);
+	}
+
+	@Transactional
+	public CustomerResponse createCustomer(
+			UUID actorUserId,
+			CreateCustomerRequest request) {
 		String email = request.email().trim();
 		if (customerRepository.existsEmailIgnoreCase(email)) {
 			throw new DuplicateCustomerEmailException();
@@ -51,7 +64,16 @@ public class CustomerService {
 				request.stateRegion(),
 				request.postalCode(),
 				request.countryCode());
-		return saveCustomer(customer);
+		CustomerResponse response = saveCustomer(customer);
+		auditService.record(
+				actorUserId,
+				AuditEventType.CUSTOMER_CREATED,
+				AuditEntityType.CUSTOMER,
+				customer.getId(),
+				AuditOutcome.SUCCESS,
+				null,
+				Map.of("status", customer.getStatus().name()));
+		return response;
 	}
 
 	@Transactional(readOnly = true)
@@ -75,6 +97,14 @@ public class CustomerService {
 
 	@Transactional
 	public CustomerResponse updateCustomer(UUID customerId, UpdateCustomerRequest request) {
+		return updateCustomer(null, customerId, request);
+	}
+
+	@Transactional
+	public CustomerResponse updateCustomer(
+			UUID actorUserId,
+			UUID customerId,
+			UpdateCustomerRequest request) {
 		Customer customer = findCustomer(customerId);
 		String email = request.email().trim();
 		if (customerRepository.existsEmailIgnoreCaseForAnotherCustomer(email, customerId)) {
@@ -93,14 +123,45 @@ public class CustomerService {
 				request.stateRegion(),
 				request.postalCode(),
 				request.countryCode());
-		return saveCustomer(customer);
+		CustomerResponse response = saveCustomer(customer);
+		auditService.record(
+				actorUserId,
+				AuditEventType.CUSTOMER_UPDATED,
+				AuditEntityType.CUSTOMER,
+				customer.getId(),
+				AuditOutcome.SUCCESS,
+				null,
+				Map.of());
+		return response;
 	}
 
 	@Transactional
 	public CustomerResponse updateCustomerStatus(UUID customerId, CustomerStatus status) {
+		return updateCustomerStatus(null, customerId, status);
+	}
+
+	@Transactional
+	public CustomerResponse updateCustomerStatus(
+			UUID actorUserId,
+			UUID customerId,
+			CustomerStatus status) {
 		Customer customer = findCustomer(customerId);
+		CustomerStatus previousStatus = customer.getStatus();
 		customer.updateStatus(status);
-		return saveCustomer(customer);
+		CustomerResponse response = saveCustomer(customer);
+		if (previousStatus != customer.getStatus()) {
+			auditService.record(
+					actorUserId,
+					AuditEventType.CUSTOMER_STATUS_CHANGED,
+					AuditEntityType.CUSTOMER,
+					customer.getId(),
+					AuditOutcome.SUCCESS,
+					null,
+					Map.of(
+							"fromStatus", previousStatus.name(),
+							"toStatus", customer.getStatus().name()));
+		}
+		return response;
 	}
 
 	private Customer findCustomer(UUID customerId) {

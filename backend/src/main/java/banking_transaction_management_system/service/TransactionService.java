@@ -11,7 +11,9 @@ import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import jakarta.persistence.EntityManager;
@@ -30,6 +32,9 @@ import banking_transaction_management_system.dto.ReverseTransactionRequest;
 import banking_transaction_management_system.dto.TransactionRequest;
 import banking_transaction_management_system.dto.TransactionResponse;
 import banking_transaction_management_system.dto.TransferRequest;
+import banking_transaction_management_system.entity.AuditEntityType;
+import banking_transaction_management_system.entity.AuditEventType;
+import banking_transaction_management_system.entity.AuditOutcome;
 import banking_transaction_management_system.entity.Account;
 import banking_transaction_management_system.entity.AccountStatus;
 import banking_transaction_management_system.entity.AccountType;
@@ -59,6 +64,7 @@ public class TransactionService {
 	private final LedgerEntryRepository ledgerEntryRepository;
 	private final JdbcTemplate jdbcTemplate;
 	private final EntityManager entityManager;
+	private final AuditService auditService;
 
 	public TransactionService(
 			AccountRepository accountRepository,
@@ -66,13 +72,15 @@ public class TransactionService {
 			BankTransactionRepository transactionRepository,
 			LedgerEntryRepository ledgerEntryRepository,
 			JdbcTemplate jdbcTemplate,
-			EntityManager entityManager) {
+			EntityManager entityManager,
+			AuditService auditService) {
 		this.accountRepository = accountRepository;
 		this.appUserRepository = appUserRepository;
 		this.transactionRepository = transactionRepository;
 		this.ledgerEntryRepository = ledgerEntryRepository;
 		this.jdbcTemplate = jdbcTemplate;
 		this.entityManager = entityManager;
+		this.auditService = auditService;
 	}
 
 	@Transactional
@@ -138,14 +146,14 @@ public class TransactionService {
 			transaction.markRejected(
 					"ACCOUNT_NOT_ACTIVE",
 					"Transfers require both accounts to be ACTIVE.");
-			return toResponse(transactionRepository.saveAndFlush(transaction));
+			return saveFinalTransaction(transaction, userId, "ACCOUNT_NOT_ACTIVE");
 		}
 
 		if (sourceAccount.getBalance().compareTo(amount) < 0) {
 			transaction.markRejected(
 					"INSUFFICIENT_FUNDS",
 					"The source account does not have sufficient funds.");
-			return toResponse(transactionRepository.saveAndFlush(transaction));
+			return saveFinalTransaction(transaction, userId, "INSUFFICIENT_FUNDS");
 		}
 
 		sourceAccount.applyBalanceChange(amount.negate());
@@ -169,7 +177,7 @@ public class TransactionService {
 						destinationAccount.getBalance())));
 
 		transaction.markSuccessful();
-		return toResponse(transactionRepository.saveAndFlush(transaction));
+		return saveFinalTransaction(transaction, userId, null);
 	}
 
 	@Transactional
@@ -262,14 +270,14 @@ public class TransactionService {
 			reversal.markRejected(
 					"ACCOUNT_NOT_ACTIVE",
 					"Reversals require all involved accounts to be ACTIVE.");
-			return toResponse(transactionRepository.saveAndFlush(reversal));
+			return saveFinalTransaction(reversal, userId, "ACCOUNT_NOT_ACTIVE");
 		}
 		if (originalDestination.getAccountType() != AccountType.SYSTEM
 				&& originalDestination.getBalance().compareTo(original.getAmount()) < 0) {
 			reversal.markRejected(
 					"INSUFFICIENT_FUNDS",
 					"The original destination account does not have sufficient funds.");
-			return toResponse(transactionRepository.saveAndFlush(reversal));
+			return saveFinalTransaction(reversal, userId, "INSUFFICIENT_FUNDS");
 		}
 
 		originalDestination.applyBalanceChange(original.getAmount().negate());
@@ -293,7 +301,7 @@ public class TransactionService {
 						originalSource.getBalance())));
 
 		reversal.markSuccessful();
-		return toResponse(transactionRepository.saveAndFlush(reversal));
+		return saveFinalTransaction(reversal, userId, null);
 	}
 
 	private TransactionResponse process(
@@ -367,7 +375,7 @@ public class TransactionService {
 			transaction.markRejected(
 					"ACCOUNT_NOT_ACTIVE",
 					"Transactions require an ACTIVE customer account.");
-			return toResponse(transactionRepository.saveAndFlush(transaction));
+			return saveFinalTransaction(transaction, userId, "ACCOUNT_NOT_ACTIVE");
 		}
 
 		if (type == TransactionType.WITHDRAWAL
@@ -375,7 +383,7 @@ public class TransactionService {
 			transaction.markRejected(
 					"INSUFFICIENT_FUNDS",
 					"The account does not have sufficient funds.");
-			return toResponse(transactionRepository.saveAndFlush(transaction));
+			return saveFinalTransaction(transaction, userId, "INSUFFICIENT_FUNDS");
 		}
 
 		if (type == TransactionType.DEPOSIT) {
@@ -405,7 +413,43 @@ public class TransactionService {
 						destinationAccount.getBalance())));
 
 		transaction.markSuccessful();
-		return toResponse(transactionRepository.saveAndFlush(transaction));
+		return saveFinalTransaction(transaction, userId, null);
+	}
+
+	private TransactionResponse saveFinalTransaction(
+			BankTransaction transaction,
+			UUID actorUserId,
+			String failureCode) {
+		BankTransaction savedTransaction = transactionRepository.saveAndFlush(transaction);
+		Map<String, Object> details = new LinkedHashMap<>();
+		details.put("amount", savedTransaction.getAmount().toPlainString());
+		details.put("currency", savedTransaction.getCurrency());
+		details.put("transactionType", savedTransaction.getType().name());
+		if (failureCode != null) {
+			details.put("failureCode", failureCode);
+		}
+		if (savedTransaction.getReversesTransactionId() != null) {
+			details.put(
+					"originalTransactionId",
+					savedTransaction.getReversesTransactionId().toString());
+		}
+		AuditEventType eventType = failureCode == null
+				? switch (savedTransaction.getType()) {
+					case DEPOSIT -> AuditEventType.DEPOSIT_SUCCESS;
+					case WITHDRAWAL -> AuditEventType.WITHDRAWAL_SUCCESS;
+					case TRANSFER -> AuditEventType.TRANSFER_SUCCESS;
+					case REVERSAL -> AuditEventType.REVERSAL_SUCCESS;
+				}
+				: AuditEventType.TRANSACTION_REJECTED;
+		auditService.record(
+				actorUserId,
+				eventType,
+				AuditEntityType.TRANSACTION,
+				savedTransaction.getId(),
+				failureCode == null ? AuditOutcome.SUCCESS : AuditOutcome.REJECTED,
+				failureCode,
+				details);
+		return toResponse(savedTransaction);
 	}
 
 	private AppUser requireCustomerUser(UUID userId) {

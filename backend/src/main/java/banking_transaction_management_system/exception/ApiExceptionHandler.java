@@ -4,20 +4,32 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 
+import jakarta.servlet.http.HttpServletRequest;
+
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import banking_transaction_management_system.dto.ApiErrorResponse;
+import banking_transaction_management_system.service.AuditService;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
+
+	private final AuditService auditService;
+
+	public ApiExceptionHandler(AuditService auditService) {
+		this.auditService = auditService;
+	}
 
 	@ExceptionHandler(AccountNotFoundException.class)
 	public ResponseEntity<ApiErrorResponse> handleAccountNotFound(
@@ -56,8 +68,23 @@ public class ApiExceptionHandler {
 
 	@ExceptionHandler(AccessDeniedException.class)
 	public ResponseEntity<ApiErrorResponse> handleAccessDenied(
-			AccessDeniedException exception) {
+			AccessDeniedException exception,
+			HttpServletRequest request) {
+		Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+		boolean authenticated = authentication != null
+				&& authentication.isAuthenticated()
+				&& !(authentication instanceof AnonymousAuthenticationToken);
+		String actorSubject = authenticated ? authentication.getName() : null;
+		auditService.recordSecurityAccessAttempt(
+				actorSubject, authenticated, request.getMethod());
 		return ResponseEntity.status(HttpStatus.FORBIDDEN)
+				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
+	}
+
+	@ExceptionHandler(InvalidAuditLogRequestException.class)
+	public ResponseEntity<ApiErrorResponse> handleInvalidAuditLogRequest(
+			InvalidAuditLogRequestException exception) {
+		return ResponseEntity.badRequest()
 				.body(new ApiErrorResponse(exception.getMessage(), Map.of()));
 	}
 

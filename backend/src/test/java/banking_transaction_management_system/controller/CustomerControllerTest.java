@@ -41,15 +41,18 @@ import banking_transaction_management_system.repository.AppUserRepository;
 import banking_transaction_management_system.security.ActiveUserJwtAuthenticationConverter;
 import banking_transaction_management_system.security.JwtConfiguration;
 import banking_transaction_management_system.security.SecurityConfiguration;
+import banking_transaction_management_system.service.AuditService;
 import banking_transaction_management_system.service.CustomerService;
 
 @WebMvcTest(CustomerController.class)
-@WithMockUser(roles = "ADMIN")
+@WithMockUser(username = "ff3f65f3-9377-4e8f-a189-37cf318c96a0", roles = "ADMIN")
 @TestPropertySource(properties = "security.jwt.secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 @Import({SecurityConfiguration.class, JwtConfiguration.class,
 		ActiveUserJwtAuthenticationConverter.class})
 class CustomerControllerTest {
 
+	private static final UUID ADMIN_USER_ID =
+			UUID.fromString("ff3f65f3-9377-4e8f-a189-37cf318c96a0");
 	private static final UUID CUSTOMER_ID = UUID.fromString("aa3f65f3-9377-4e8f-a189-37cf318c96a0");
 	private static final String CUSTOMER_JSON = """
 			{
@@ -76,9 +79,12 @@ class CustomerControllerTest {
 	@MockitoBean
 	private AppUserRepository appUserRepository;
 
+	@MockitoBean
+	private AuditService auditService;
+
 	@Test
 	void createCustomerReturnsCreatedResponseAndLocation() throws Exception {
-		when(customerService.createCustomer(any(CreateCustomerRequest.class)))
+		when(customerService.createCustomer(eq(ADMIN_USER_ID), any(CreateCustomerRequest.class)))
 				.thenReturn(customerResponse());
 
 		mockMvc.perform(post("/api/customers")
@@ -89,7 +95,8 @@ class CustomerControllerTest {
 				.andExpect(jsonPath("$.id").value(CUSTOMER_ID.toString()))
 				.andExpect(jsonPath("$.status").value("ACTIVE"));
 
-		verify(customerService).createCustomer(any(CreateCustomerRequest.class));
+		verify(customerService).createCustomer(
+				eq(ADMIN_USER_ID), any(CreateCustomerRequest.class));
 	}
 
 	@Test
@@ -117,7 +124,8 @@ class CustomerControllerTest {
 
 	@Test
 	void updateCustomerReturnsUpdatedDetails() throws Exception {
-		when(customerService.updateCustomer(eq(CUSTOMER_ID), any(UpdateCustomerRequest.class)))
+		when(customerService.updateCustomer(
+				eq(ADMIN_USER_ID), eq(CUSTOMER_ID), any(UpdateCustomerRequest.class)))
 				.thenReturn(customerResponse());
 
 		mockMvc.perform(put("/api/customers/{id}", CUSTOMER_ID)
@@ -133,7 +141,8 @@ class CustomerControllerTest {
 				CUSTOMER_ID, "Ada", "Lovelace", "ada@example.test", "+14155552671",
 				LocalDate.of(1990, 12, 10), "1 Analytical Engine Way", null, "London",
 				null, "N1", "GB", CustomerStatus.SUSPENDED, timestamp(), timestamp());
-		when(customerService.updateCustomerStatus(CUSTOMER_ID, CustomerStatus.SUSPENDED))
+		when(customerService.updateCustomerStatus(
+				ADMIN_USER_ID, CUSTOMER_ID, CustomerStatus.SUSPENDED))
 				.thenReturn(suspended);
 
 		mockMvc.perform(patch("/api/customers/{id}/status", CUSTOMER_ID)
@@ -156,7 +165,7 @@ class CustomerControllerTest {
 
 	@Test
 	void duplicateEmailReturnsConflict() throws Exception {
-		when(customerService.createCustomer(any(CreateCustomerRequest.class)))
+		when(customerService.createCustomer(eq(ADMIN_USER_ID), any(CreateCustomerRequest.class)))
 				.thenThrow(new DuplicateCustomerEmailException());
 
 		mockMvc.perform(post("/api/customers")

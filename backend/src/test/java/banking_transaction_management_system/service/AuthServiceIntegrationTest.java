@@ -175,6 +175,15 @@ class AuthServiceIntegrationTest {
 		assertEquals("Bearer", tokens.tokenType());
 		assertNotNull(tokens.refreshToken());
 		assertNotNull(authenticatedUser.getLastLoginAt());
+		assertEquals(1, jdbcTemplate.queryForObject(
+				"""
+				SELECT COUNT(*) FROM audit_logs
+				WHERE event_type = 'LOGIN_SUCCESS' AND actor_user_id = ?
+				  AND entity_id = ?
+				""",
+				Integer.class,
+				user.id(),
+				user.id()));
 
 		assertTrue(activeUserJwtAuthenticationConverter.convert(decoded).getAuthorities()
 				.stream().anyMatch(authority -> authority.getAuthority().equals("ROLE_CUSTOMER")));
@@ -238,6 +247,9 @@ class AuthServiceIntegrationTest {
 		assertEquals(wrongPassword.getMessage(), unknownUsername.getMessage());
 		assertEquals(1, appUserRepository.findByUsernameForUpdate(request.username())
 				.orElseThrow().getFailedLoginAttempts());
+		assertEquals(2, jdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM audit_logs WHERE event_type = 'LOGIN_FAILURE'",
+				Integer.class));
 	}
 
 	@Test
@@ -281,6 +293,13 @@ class AuthServiceIntegrationTest {
 				.orElseThrow();
 		assertEquals(5, lockedUser.getFailedLoginAttempts());
 		assertTrue(lockedUser.getLockedUntil().isAfter(OffsetDateTime.now(ZoneOffset.UTC)));
+		assertEquals(1, jdbcTemplate.queryForObject(
+				"""
+				SELECT COUNT(*) FROM audit_logs
+				WHERE event_type = 'ACCOUNT_LOCKED' AND entity_id = ?
+				""",
+				Integer.class,
+				lockedUser.getId()));
 		assertThrows(AuthenticationFailedException.class,
 				() -> authService.login(new LoginRequest(request.username(), request.password())));
 	}
@@ -300,6 +319,13 @@ class AuthServiceIntegrationTest {
 		assertEquals(oldHash, storedOldToken.getTokenHash());
 		assertNotEquals(initial.refreshToken(), storedOldToken.getTokenHash());
 		assertNotNull(storedOldToken.getRevokedAt());
+		assertEquals(1, jdbcTemplate.queryForObject(
+				"""
+				SELECT COUNT(*) FROM audit_logs
+				WHERE event_type = 'REFRESH_TOKEN_ROTATED' AND actor_user_id = ?
+				""",
+				Integer.class,
+				appUserRepository.findByUsernameForUpdate(request.username()).orElseThrow().getId()));
 		assertThrows(AuthenticationFailedException.class,
 				() -> authService.refresh(initial.refreshToken()));
 	}
@@ -335,6 +361,10 @@ class AuthServiceIntegrationTest {
 
 		authService.logout(user.id(), tokens.refreshToken());
 
+		assertEquals(1, jdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM audit_logs WHERE event_type = 'LOGOUT_SUCCESS' AND actor_user_id = ?",
+				Integer.class,
+				user.id()));
 		assertThrows(AuthenticationFailedException.class,
 				() -> authService.refresh(tokens.refreshToken()));
 	}

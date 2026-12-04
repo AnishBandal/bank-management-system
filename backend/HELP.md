@@ -104,6 +104,12 @@ The service locks the original transaction and both accounts, with account locks
 
 History is sorted newest first and reports debit/credit from the requested account's perspective. Rejected transactions appear with no debit or credit because they did not post ledger entries. Date filters use UTC calendar days and include both selected dates. SYSTEM accounts are not available for history or statements. CSV fields are quoted and descriptions are escaped and protected against spreadsheet formula injection.
 
+### Audit logs
+
+`GET /api/admin/audit-logs` is restricted to `ADMIN` users. It returns paginated audit records and supports `eventType`, `entityType`, `actorUserId`, `fromDate`, and `toDate` filters. Pagination defaults to `page=0` and `size=20`; page size is limited to 100. Dates are interpreted as UTC calendar days, including both selected dates.
+
+Audit events cover authentication outcomes and lockouts, customer and account changes, successful or rejected financial transactions, and captured authorization denials. Financial-operation audit records share the transaction with the corresponding database changes. Audit details use an allowlist of non-secret fields; passwords, tokens, request payloads, client IP addresses, and correlation IDs are not recorded. The existing database triggers keep audit rows append-only.
+
 PostgreSQL transaction integration tests commit financial entries, so they run only when `BTMS_TRANSACTION_TEST_DB_URL` points to a separate disposable database with the approved Revision 3 schema. Do not set it to a development or production database. Without this variable, those integration tests are skipped; the remaining Maven tests still run.
 
 For PostgreSQL-backed tests, load the ignored env file into the shell before Maven:

@@ -6,12 +6,17 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+
+import banking_transaction_management_system.service.AuditService;
 
 @Configuration
 public class SecurityConfiguration {
@@ -24,7 +29,8 @@ public class SecurityConfiguration {
 	@Bean
 	SecurityFilterChain securityFilterChain(
 			HttpSecurity http,
-			ActiveUserJwtAuthenticationConverter activeUserJwtAuthenticationConverter)
+			ActiveUserJwtAuthenticationConverter activeUserJwtAuthenticationConverter,
+			AuditService auditService)
 			throws Exception {
 		http
 				.csrf(AbstractHttpConfigurer::disable)
@@ -44,6 +50,7 @@ public class SecurityConfiguration {
 						.hasRole("CUSTOMER")
 						.requestMatchers(HttpMethod.GET, "/api/transactions/**")
 						.hasAnyRole("ADMIN", "CUSTOMER")
+						.requestMatchers("/api/admin/**").hasRole("ADMIN")
 						.requestMatchers(HttpMethod.GET, "/api/accounts")
 						.hasRole("ADMIN")
 						.requestMatchers(HttpMethod.GET,
@@ -56,15 +63,31 @@ public class SecurityConfiguration {
 						.requestMatchers("/api/customers/**").hasRole("ADMIN")
 						.anyRequest().authenticated())
 				.exceptionHandling(exceptions -> exceptions
-						.authenticationEntryPoint((request, response, exception) ->
-								writeError(response, 401,
-										"Authentication is required."))
-						.accessDeniedHandler((request, response, exception) ->
-								writeError(response, 403,
-										"You do not have permission to access this resource.")))
+						.authenticationEntryPoint((request, response, exception) -> {
+							auditAccessAttempt(auditService, request.getMethod(), false);
+							writeError(response, 401,
+									"Authentication is required.");
+						})
+						.accessDeniedHandler((request, response, exception) -> {
+							auditAccessAttempt(auditService, request.getMethod(), true);
+							writeError(response, 403,
+									"You do not have permission to access this resource.");
+						}))
 				.oauth2ResourceServer(resourceServer -> resourceServer
 						.jwt(jwt -> jwt.jwtAuthenticationConverter(activeUserJwtAuthenticationConverter)));
 		return http.build();
+	}
+
+	private static void auditAccessAttempt(
+			AuditService auditService,
+			String method,
+			boolean authenticated) {
+		Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+		String actorSubject = authentication == null
+				|| authentication instanceof AnonymousAuthenticationToken
+				? null
+				: authentication.getName();
+		auditService.recordSecurityAccessAttempt(actorSubject, authenticated, method);
 	}
 
 	private static void writeError(

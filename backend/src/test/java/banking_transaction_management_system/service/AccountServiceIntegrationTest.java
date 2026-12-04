@@ -103,6 +103,15 @@ class AccountServiceIntegrationTest {
 		assertFalse(savings.accountNumber().startsWith("9000"));
 		assertNotEquals(savings.accountNumber(), current.accountNumber());
 		assertTrue(accountRepository.existsByAccountNumber(savings.accountNumber()));
+		assertEquals(1, jdbcTemplate.queryForObject(
+				"""
+				SELECT COUNT(*) FROM audit_logs
+				WHERE event_type = 'ACCOUNT_CREATED' AND entity_id = ?
+				  AND actor_user_id = ?
+				""",
+				Integer.class,
+				savings.id(),
+				adminId));
 	}
 
 	@Test

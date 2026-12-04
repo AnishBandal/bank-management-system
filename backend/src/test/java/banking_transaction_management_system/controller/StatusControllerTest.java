@@ -19,6 +19,7 @@ import banking_transaction_management_system.repository.AppUserRepository;
 import banking_transaction_management_system.security.ActiveUserJwtAuthenticationConverter;
 import banking_transaction_management_system.security.JwtConfiguration;
 import banking_transaction_management_system.security.SecurityConfiguration;
+import banking_transaction_management_system.service.AuditService;
 import banking_transaction_management_system.service.StatusService;
 
 @WebMvcTest(StatusController.class)
@@ -35,6 +36,9 @@ class StatusControllerTest {
 
 	@MockitoBean
 	private AppUserRepository appUserRepository;
+
+	@MockitoBean
+	private AuditService auditService;
 
 	@Test
 	void getStatusReturnsServiceResponse() throws Exception {

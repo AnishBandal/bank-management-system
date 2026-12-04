@@ -3,6 +3,7 @@ package banking_transaction_management_system.service;
 import java.security.SecureRandom;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Map;
 import java.util.UUID;
 
 import org.hibernate.exception.ConstraintViolationException;
@@ -16,6 +17,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import banking_transaction_management_system.dto.AccountResponse;
 import banking_transaction_management_system.dto.CreateAccountRequest;
+import banking_transaction_management_system.entity.AuditEntityType;
+import banking_transaction_management_system.entity.AuditEventType;
+import banking_transaction_management_system.entity.AuditOutcome;
 import banking_transaction_management_system.entity.Account;
 import banking_transaction_management_system.entity.AccountStatus;
 import banking_transaction_management_system.entity.AccountType;
@@ -44,15 +48,18 @@ public class AccountService {
 	private final AccountRepository accountRepository;
 	private final CustomerRepository customerRepository;
 	private final AppUserRepository appUserRepository;
+	private final AuditService auditService;
 	private final SecureRandom secureRandom = new SecureRandom();
 
 	public AccountService(
 			AccountRepository accountRepository,
 			CustomerRepository customerRepository,
-			AppUserRepository appUserRepository) {
+			AppUserRepository appUserRepository,
+			AuditService auditService) {
 		this.accountRepository = accountRepository;
 		this.customerRepository = customerRepository;
 		this.appUserRepository = appUserRepository;
+		this.auditService = auditService;
 	}
 
 	@Transactional
@@ -70,7 +77,18 @@ public class AccountService {
 		Account account = new Account(
 				accountNumber, customer, request.accountType(), request.currency());
 		try {
-			return toResponse(accountRepository.saveAndFlush(account));
+			Account savedAccount = accountRepository.saveAndFlush(account);
+			auditService.record(
+					requestingUserId,
+					AuditEventType.ACCOUNT_CREATED,
+					AuditEntityType.ACCOUNT,
+					savedAccount.getId(),
+					AuditOutcome.SUCCESS,
+					null,
+					Map.of(
+							"accountType", savedAccount.getAccountType().name(),
+							"currency", savedAccount.getCurrency()));
+			return toResponse(savedAccount);
 		} catch (DataIntegrityViolationException exception) {
 			if (isAccountNumberCollision(exception)) {
 				throw new AccountNumberAllocationException();
@@ -139,28 +157,49 @@ public class AccountService {
 	public AccountResponse freezeAccount(UUID requestingUserId, UUID accountId) {
 		requireAdministrator(requestingUserId);
 		Account account = findCustomerAccountForUpdate(accountId);
+		AccountStatus previousStatus = account.getStatus();
 		account.freeze();
-		return saveChangedAccount(account);
+		return saveChangedAccount(
+				requestingUserId, account, previousStatus, AuditEventType.ACCOUNT_FROZEN);
 	}
 
 	@Transactional
 	public AccountResponse activateAccount(UUID requestingUserId, UUID accountId) {
 		requireAdministrator(requestingUserId);
 		Account account = findCustomerAccountForUpdate(accountId);
+		AccountStatus previousStatus = account.getStatus();
 		account.activate();
-		return saveChangedAccount(account);
+		return saveChangedAccount(
+				requestingUserId, account, previousStatus, AuditEventType.ACCOUNT_ACTIVATED);
 	}
 
 	@Transactional
 	public AccountResponse closeAccount(UUID requestingUserId, UUID accountId) {
 		requireAdministrator(requestingUserId);
 		Account account = findCustomerAccountForUpdate(accountId);
+		AccountStatus previousStatus = account.getStatus();
 		account.close();
-		return saveChangedAccount(account);
+		return saveChangedAccount(
+				requestingUserId, account, previousStatus, AuditEventType.ACCOUNT_CLOSED);
 	}
 
-	private AccountResponse saveChangedAccount(Account account) {
-		return toResponse(accountRepository.saveAndFlush(account));
+	private AccountResponse saveChangedAccount(
+			UUID actorUserId,
+			Account account,
+			AccountStatus previousStatus,
+			AuditEventType eventType) {
+		Account savedAccount = accountRepository.saveAndFlush(account);
+		auditService.record(
+				actorUserId,
+				eventType,
+				AuditEntityType.ACCOUNT,
+				savedAccount.getId(),
+				AuditOutcome.SUCCESS,
+				null,
+				Map.of(
+						"fromStatus", previousStatus.name(),
+						"toStatus", savedAccount.getStatus().name()));
+		return toResponse(savedAccount);
 	}
 
 	private Account findCustomerAccountForUpdate(UUID accountId) {

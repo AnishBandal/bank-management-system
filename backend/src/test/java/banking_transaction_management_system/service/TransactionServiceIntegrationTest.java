@@ -6,6 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyIterable;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 
 import java.math.BigDecimal;
@@ -23,6 +27,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -38,6 +43,9 @@ import banking_transaction_management_system.dto.TransactionRequest;
 import banking_transaction_management_system.dto.TransactionResponse;
 import banking_transaction_management_system.dto.TransferRequest;
 import banking_transaction_management_system.entity.AccountType;
+import banking_transaction_management_system.entity.AuditEntityType;
+import banking_transaction_management_system.entity.AuditEventType;
+import banking_transaction_management_system.entity.AuditOutcome;
 import banking_transaction_management_system.entity.AppUser;
 import banking_transaction_management_system.entity.Customer;
 import banking_transaction_management_system.entity.LedgerEntry;
@@ -90,6 +98,9 @@ class TransactionServiceIntegrationTest {
 	@MockitoSpyBean
 	private LedgerEntryRepository ledgerEntryRepository;
 
+	@MockitoSpyBean
+	private AuditService auditService;
+
 	@Autowired
 	private CustomerRepository customerRepository;
 
@@ -122,6 +133,15 @@ class TransactionServiceIntegrationTest {
 		assertMoney("5000.00", balance(accounts.customerAccountId()));
 		assertMoney(systemBalanceBefore.subtract(new BigDecimal("5000.00")),
 				balance(systemAccountId));
+		assertEquals(1, jdbcTemplate.queryForObject(
+				"""
+				SELECT COUNT(*) FROM audit_logs
+				WHERE event_type = 'DEPOSIT_SUCCESS' AND entity_id = ?
+				  AND actor_user_id = ?
+				""",
+				Integer.class,
+				transaction.id(),
+				accounts.customerUserId()));
 
 		List<LedgerEntry> entries =
 				ledgerEntryRepository.findByTransaction_IdOrderByIdAsc(transaction.id());
@@ -130,6 +150,62 @@ class TransactionServiceIntegrationTest {
 				systemBalanceBefore.subtract(new BigDecimal("5000.00")));
 		assertLedgerEntry(entries.get(1), accounts.customerAccountId(),
 				LedgerEntrySide.CREDIT, "5000.00", new BigDecimal("5000.00"));
+	}
+
+	@Test
+	void auditFailureRollsBackTheFinancialOperation() {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID systemAccountId = systemAccountId("INR");
+		BigDecimal customerBalanceBefore = balance(accounts.customerAccountId());
+		BigDecimal systemBalanceBefore = balance(systemAccountId);
+		String idempotencyKey = "audit-failure-" + UUID.randomUUID();
+		doThrow(new IllegalStateException("Audit persistence failed."))
+				.when(auditService)
+				.record(
+						eq(accounts.customerUserId()),
+						eq(AuditEventType.DEPOSIT_SUCCESS),
+						eq(AuditEntityType.TRANSACTION),
+						any(UUID.class),
+						eq(AuditOutcome.SUCCESS),
+						isNull(),
+						anyMap());
+
+		assertThrows(
+				IllegalStateException.class,
+				() -> transactionService.deposit(
+						accounts.customerUserId(),
+						new TransactionRequest(
+								accounts.customerAccountId(),
+								new BigDecimal("100.00"),
+								"Rollback on audit failure",
+								idempotencyKey)));
+
+		assertMoney(customerBalanceBefore, balance(accounts.customerAccountId()));
+		assertMoney(systemBalanceBefore, balance(systemAccountId));
+		assertTrue(transactionRepository
+				.findByInitiatedByUser_IdAndIdempotencyKey(
+						accounts.customerUserId(), idempotencyKey)
+				.isEmpty());
+	}
+
+	@Test
+	void auditRowsCannotBeUpdated() {
+		auditService.record(
+				null,
+				AuditEventType.UNAUTHENTICATED_ACCESS,
+				AuditEntityType.SYSTEM,
+				null,
+				AuditOutcome.FAILURE,
+				"APPEND_ONLY_TEST",
+				java.util.Map.of());
+		Long auditLogId = jdbcTemplate.queryForObject(
+				"SELECT id FROM audit_logs WHERE reason = 'APPEND_ONLY_TEST' ORDER BY id DESC LIMIT 1",
+				Long.class);
+
+		assertThrows(
+				DataIntegrityViolationException.class,
+				() -> jdbcTemplate.update(
+						"UPDATE audit_logs SET reason = 'changed' WHERE id = ?", auditLogId));
 	}
 
 	@Test

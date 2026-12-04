@@ -14,6 +14,8 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.Page;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.test.context.TestPropertySource;
 
@@ -33,6 +35,9 @@ class CustomerServiceIntegrationTest {
 	@Autowired
 	private CustomerService customerService;
 
+	@Autowired
+	private JdbcTemplate jdbcTemplate;
+
 	@Test
 	void createsAndRetrievesCustomerById() {
 		CustomerResponse created = customerService.createCustomer(newCustomerRequest());
@@ -42,6 +47,13 @@ class CustomerServiceIntegrationTest {
 		assertNotNull(created.createdAt());
 		assertNotNull(created.updatedAt());
 		assertEquals(created, customerService.getCustomer(created.id()));
+		assertEquals(1, jdbcTemplate.queryForObject(
+				"""
+				SELECT COUNT(*) FROM audit_logs
+				WHERE event_type = 'CUSTOMER_CREATED' AND entity_id = ?
+				""",
+				Integer.class,
+				created.id()));
 	}
 
 	@Test
