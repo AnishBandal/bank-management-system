@@ -59,8 +59,9 @@ Only an authenticated `CUSTOMER` can use these endpoints, and the account must b
 
 - `POST /api/transactions/deposit`
 - `POST /api/transactions/withdrawal`
+- `POST /api/transactions/transfer`
 
-Both endpoints require a unique idempotency key and accept amounts with at most two decimal places. Successful operations return a `SUCCESS` transaction; insufficient funds or an inactive account return a `REJECTED` transaction without changing balances or creating ledger entries. Reusing the same key with different request data returns a conflict.
+These endpoints require a unique idempotency key and accept amounts with at most two decimal places. Successful operations return a `SUCCESS` transaction; insufficient funds or an inactive account return a `REJECTED` transaction without changing balances or creating ledger entries. Reusing the same key with different request data returns a conflict.
 
 Example deposit request:
 
@@ -73,7 +74,19 @@ Example deposit request:
 }
 ```
 
-Transactions update the customer and currency-matched SYSTEM account in one PostgreSQL transaction and write a debit and credit ledger entry. The ledger is append-only.
+Example transfer request:
+
+```json
+{
+  "sourceAccountId": "<customer-account-uuid>",
+  "destinationAccountId": "<another-account-owned-by-the-customer>",
+  "amount": 1000.00,
+  "description": "Transfer between my accounts",
+  "idempotencyKey": "transfer-request-001"
+}
+```
+
+Transfers require two different ACTIVE accounts owned by the authenticated customer, with matching currencies. The service locks both accounts in ascending UUID order, checks available balance after locking, then updates both balances and writes the source DEBIT and destination CREDIT ledger entries atomically. Transfers do not use SYSTEM accounts. Deposits and withdrawals update the customer and currency-matched SYSTEM account in one PostgreSQL transaction. The ledger is append-only.
 
 PostgreSQL transaction integration tests commit financial entries, so they run only when `BTMS_TRANSACTION_TEST_DB_URL` points to a separate disposable database with the approved Revision 3 schema. Do not set it to a development or production database. Without this variable, those integration tests are skipped; the remaining Maven tests still run.
 

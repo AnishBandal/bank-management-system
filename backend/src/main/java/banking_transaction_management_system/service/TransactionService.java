@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import banking_transaction_management_system.dto.TransactionRequest;
 import banking_transaction_management_system.dto.TransactionResponse;
+import banking_transaction_management_system.dto.TransferRequest;
 import banking_transaction_management_system.entity.Account;
 import banking_transaction_management_system.entity.AccountStatus;
 import banking_transaction_management_system.entity.AccountType;
@@ -75,6 +76,93 @@ public class TransactionService {
 	@Transactional
 	public TransactionResponse withdraw(UUID userId, TransactionRequest request) {
 		return process(userId, request, TransactionType.WITHDRAWAL);
+	}
+
+	@Transactional
+	public TransactionResponse transfer(UUID userId, TransferRequest request) {
+		BigDecimal amount = validateAndNormalizeTransferRequest(request);
+		String idempotencyKey = request.idempotencyKey().trim();
+		String requestHash = transferRequestHash(userId, request, amount);
+		AppUser user = requireCustomerUser(userId);
+
+		lockIdempotencyKey(userId, idempotencyKey);
+		var existing = transactionRepository
+				.findByInitiatedByUser_IdAndIdempotencyKey(userId, idempotencyKey);
+		if (existing.isPresent()) {
+			BankTransaction transaction = existing.get();
+			if (!transaction.getRequestHash().equals(requestHash)) {
+				throw new IdempotencyKeyReuseException();
+			}
+			return toResponse(transaction);
+		}
+
+		List<Account> accounts = lockTransferAccounts(
+				request.sourceAccountId(), request.destinationAccountId());
+		Account sourceAccount = accounts.get(0).getId().equals(request.sourceAccountId())
+				? accounts.get(0) : accounts.get(1);
+		Account destinationAccount = accounts.get(0).getId().equals(request.destinationAccountId())
+				? accounts.get(0) : accounts.get(1);
+		UUID customerId = user.getCustomer().getId();
+		if (!sourceAccount.getCustomer().getId().equals(customerId)) {
+			throw new AccountNotFoundException(request.sourceAccountId());
+		}
+		if (!destinationAccount.getCustomer().getId().equals(customerId)) {
+			throw new AccountNotFoundException(request.destinationAccountId());
+		}
+		if (!sourceAccount.getCurrency().equals(destinationAccount.getCurrency())) {
+			throw new InvalidTransactionRequestException(
+					"Transfer accounts must use the same currency.");
+		}
+
+		BankTransaction transaction = transactionRepository.saveAndFlush(
+				new BankTransaction(
+						TransactionType.TRANSFER,
+						amount,
+						sourceAccount.getCurrency(),
+						sourceAccount,
+						destinationAccount,
+						request.description(),
+						user,
+						idempotencyKey,
+						requestHash));
+
+		if (sourceAccount.getStatus() != AccountStatus.ACTIVE
+				|| destinationAccount.getStatus() != AccountStatus.ACTIVE) {
+			transaction.markRejected(
+					"ACCOUNT_NOT_ACTIVE",
+					"Transfers require both accounts to be ACTIVE.");
+			return toResponse(transactionRepository.saveAndFlush(transaction));
+		}
+
+		if (sourceAccount.getBalance().compareTo(amount) < 0) {
+			transaction.markRejected(
+					"INSUFFICIENT_FUNDS",
+					"The source account does not have sufficient funds.");
+			return toResponse(transactionRepository.saveAndFlush(transaction));
+		}
+
+		sourceAccount.applyBalanceChange(amount.negate());
+		destinationAccount.applyBalanceChange(amount);
+		accountRepository.saveAndFlush(sourceAccount);
+		accountRepository.saveAndFlush(destinationAccount);
+		ledgerEntryRepository.saveAllAndFlush(List.of(
+				new LedgerEntry(
+						transaction,
+						sourceAccount,
+						LedgerEntrySide.DEBIT,
+						amount,
+						sourceAccount.getCurrency(),
+						sourceAccount.getBalance()),
+				new LedgerEntry(
+						transaction,
+						destinationAccount,
+						LedgerEntrySide.CREDIT,
+						amount,
+						destinationAccount.getCurrency(),
+						destinationAccount.getBalance())));
+
+		transaction.markSuccessful();
+		return toResponse(transactionRepository.saveAndFlush(transaction));
 	}
 
 	private TransactionResponse process(
@@ -195,20 +283,42 @@ public class TransactionService {
 	}
 
 	private BigDecimal validateAndNormalizeRequest(TransactionRequest request) {
-		if (request == null || request.accountId() == null
-				|| request.amount() == null
-				|| request.amount().signum() <= 0
-				|| request.amount().scale() > 2
-				|| request.idempotencyKey() == null
-				|| request.idempotencyKey().isBlank()
-				|| request.idempotencyKey().trim().length() > 100
-				|| (request.description() != null && request.description().length() > 255)) {
+		if (request == null || request.accountId() == null) {
 			throw new InvalidTransactionRequestException(
 					"Transaction request contains an invalid value.");
 		}
+		return validateAndNormalizeValues(
+				request.amount(), request.idempotencyKey(), request.description());
+	}
 
+	private BigDecimal validateAndNormalizeTransferRequest(TransferRequest request) {
+		if (request == null
+				|| request.sourceAccountId() == null
+				|| request.destinationAccountId() == null
+				|| request.sourceAccountId().equals(request.destinationAccountId())) {
+			throw new InvalidTransactionRequestException(
+					"Transfer requires two different accounts.");
+		}
+		return validateAndNormalizeValues(
+				request.amount(), request.idempotencyKey(), request.description());
+	}
+
+	private BigDecimal validateAndNormalizeValues(
+			BigDecimal amount,
+			String idempotencyKey,
+			String description) {
+		if (amount == null
+				|| amount.signum() <= 0
+				|| amount.scale() > 2
+				|| idempotencyKey == null
+				|| idempotencyKey.isBlank()
+				|| idempotencyKey.trim().length() > 100
+				|| (description != null && description.length() > 255)) {
+			throw new InvalidTransactionRequestException(
+					"Transaction request contains an invalid value.");
+		}
 		try {
-			BigDecimal normalized = request.amount().setScale(2, RoundingMode.UNNECESSARY);
+			BigDecimal normalized = amount.setScale(2, RoundingMode.UNNECESSARY);
 			if (normalized.precision() - normalized.scale() > 17) {
 				throw new InvalidTransactionRequestException(
 						"Amount exceeds the supported NUMERIC(19,2) range.");
@@ -235,6 +345,37 @@ public class TransactionService {
 				+ amount.toPlainString() + "\n"
 				+ descriptionPart;
 		return HexFormat.of().formatHex(sha256(canonicalRequest));
+	}
+
+	private String transferRequestHash(
+			UUID userId,
+			TransferRequest request,
+			BigDecimal amount) {
+		String description = request.description();
+		String descriptionPart = description == null
+				? "-1:"
+				: description.length() + ":" + description;
+		String canonicalRequest = userId + "\n"
+				+ TransactionType.TRANSFER.name() + "\n"
+				+ request.sourceAccountId() + "\n"
+				+ request.destinationAccountId() + "\n"
+				+ amount.toPlainString() + "\n"
+				+ descriptionPart;
+		return HexFormat.of().formatHex(sha256(canonicalRequest));
+	}
+
+	private List<Account> lockTransferAccounts(UUID sourceAccountId, UUID destinationAccountId) {
+		List<UUID> orderedIds = List.of(sourceAccountId, destinationAccountId)
+				.stream()
+				.sorted()
+				.toList();
+		Account first = accountRepository
+				.findCustomerAccountByIdForUpdate(orderedIds.get(0), AccountType.SYSTEM)
+				.orElseThrow(() -> new AccountNotFoundException(orderedIds.get(0)));
+		Account second = accountRepository
+				.findCustomerAccountByIdForUpdate(orderedIds.get(1), AccountType.SYSTEM)
+				.orElseThrow(() -> new AccountNotFoundException(orderedIds.get(1)));
+		return List.of(first, second);
 	}
 
 	private void lockIdempotencyKey(UUID userId, String idempotencyKey) {

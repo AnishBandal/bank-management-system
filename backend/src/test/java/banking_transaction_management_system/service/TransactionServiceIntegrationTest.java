@@ -35,6 +35,7 @@ import banking_transaction_management_system.dto.CreateCustomerRequest;
 import banking_transaction_management_system.dto.CustomerResponse;
 import banking_transaction_management_system.dto.TransactionRequest;
 import banking_transaction_management_system.dto.TransactionResponse;
+import banking_transaction_management_system.dto.TransferRequest;
 import banking_transaction_management_system.entity.AccountType;
 import banking_transaction_management_system.entity.AppUser;
 import banking_transaction_management_system.entity.Customer;
@@ -42,6 +43,7 @@ import banking_transaction_management_system.entity.LedgerEntry;
 import banking_transaction_management_system.entity.LedgerEntrySide;
 import banking_transaction_management_system.entity.Role;
 import banking_transaction_management_system.entity.TransactionStatus;
+import banking_transaction_management_system.entity.TransactionType;
 import banking_transaction_management_system.exception.AccountNotFoundException;
 import banking_transaction_management_system.exception.IdempotencyKeyReuseException;
 import banking_transaction_management_system.exception.InvalidTransactionRequestException;
@@ -154,6 +156,169 @@ class TransactionServiceIntegrationTest {
 				LedgerEntrySide.DEBIT, "400.00", new BigDecimal("600.00"));
 		assertLedgerEntry(entries.get(1), systemAccountId,
 				LedgerEntrySide.CREDIT, "400.00", systemBalanceBefore.add(new BigDecimal("400.00")));
+	}
+
+	@Test
+	void transferMovesFundsBetweenOwnedAccountsAndPostsTwoLedgerEntries() {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID destinationAccountId = createAdditionalAccount(accounts, "INR");
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.customerAccountId(), "1000.00", "transfer-funding"));
+		UUID systemId = systemAccountId("INR");
+		BigDecimal systemBalanceAfterDeposit = balance(systemId);
+
+		TransactionResponse transaction = transactionService.transfer(
+				accounts.customerUserId(),
+				transferRequest(accounts.customerAccountId(), destinationAccountId,
+						"325.50", "transfer-success"));
+
+		assertEquals(TransactionType.TRANSFER, transaction.type());
+		assertEquals(TransactionStatus.SUCCESS, transaction.status());
+		assertEquals(accounts.customerAccountId(), transaction.sourceAccountId());
+		assertEquals(destinationAccountId, transaction.destinationAccountId());
+		assertEquals("INR", transaction.currency());
+		assertMoney("325.50", transaction.amount());
+		assertMoney("674.50", balance(accounts.customerAccountId()));
+		assertMoney("325.50", balance(destinationAccountId));
+		assertMoney(systemBalanceAfterDeposit, balance(systemId));
+
+		List<LedgerEntry> entries =
+				ledgerEntryRepository.findByTransaction_IdOrderByIdAsc(transaction.id());
+		assertEquals(2, entries.size());
+		assertLedgerEntry(entries.get(0), accounts.customerAccountId(),
+				LedgerEntrySide.DEBIT, "325.50", new BigDecimal("674.50"));
+		assertLedgerEntry(entries.get(1), destinationAccountId,
+				LedgerEntrySide.CREDIT, "325.50", new BigDecimal("325.50"));
+	}
+
+	@Test
+	void transferRejectsInsufficientBalanceWithoutChangingEitherAccount() {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID destinationAccountId = createAdditionalAccount(accounts, "INR");
+
+		TransactionResponse transaction = transactionService.transfer(
+				accounts.customerUserId(),
+				transferRequest(accounts.customerAccountId(), destinationAccountId,
+						"1.00", "transfer-no-funds"));
+
+		assertEquals(TransactionStatus.REJECTED, transaction.status());
+		assertEquals("INSUFFICIENT_FUNDS", transaction.failureCode());
+		assertMoney("0.00", balance(accounts.customerAccountId()));
+		assertMoney("0.00", balance(destinationAccountId));
+		assertTrue(ledgerEntryRepository
+				.findByTransaction_IdOrderByIdAsc(transaction.id()).isEmpty());
+	}
+
+	@Test
+	void transferRejectsSameAccountDifferentCurrencyAndInactiveAccounts() {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID destinationAccountId = createAdditionalAccount(accounts, "INR");
+		UUID differentCurrencyAccountId = createAdditionalAccount(accounts, "USD");
+
+		assertThrows(InvalidTransactionRequestException.class,
+				() -> transactionService.transfer(
+						accounts.customerUserId(),
+						transferRequest(accounts.customerAccountId(),
+								accounts.customerAccountId(), "1.00", "transfer-self")));
+		assertThrows(InvalidTransactionRequestException.class,
+				() -> transactionService.transfer(
+						accounts.customerUserId(),
+						transferRequest(accounts.customerAccountId(),
+								differentCurrencyAccountId, "1.00", "transfer-currency")));
+
+		accountService.freezeAccount(accounts.adminUserId(), accounts.customerAccountId());
+		TransactionResponse frozen = transactionService.transfer(
+				accounts.customerUserId(),
+				transferRequest(accounts.customerAccountId(), destinationAccountId,
+						"1.00", "transfer-frozen"));
+		assertEquals(TransactionStatus.REJECTED, frozen.status());
+		assertEquals("ACCOUNT_NOT_ACTIVE", frozen.failureCode());
+		assertTrue(ledgerEntryRepository
+				.findByTransaction_IdOrderByIdAsc(frozen.id()).isEmpty());
+
+		accountService.activateAccount(accounts.adminUserId(),
+				accounts.customerAccountId());
+		jdbcTemplate.update(
+				"UPDATE accounts SET status = 'INACTIVE' WHERE id = ?",
+				destinationAccountId);
+		TransactionResponse inactive = transactionService.transfer(
+				accounts.customerUserId(),
+				transferRequest(accounts.customerAccountId(), destinationAccountId,
+						"1.00", "transfer-inactive"));
+		assertEquals(TransactionStatus.REJECTED, inactive.status());
+		assertEquals("ACCOUNT_NOT_ACTIVE", inactive.failureCode());
+
+		UUID closedAccountId = createAdditionalAccount(accounts, "INR");
+		accountService.closeAccount(accounts.adminUserId(), closedAccountId);
+		TransactionResponse closed = transactionService.transfer(
+				accounts.customerUserId(),
+				transferRequest(closedAccountId, accounts.customerAccountId(),
+						"1.00", "transfer-closed"));
+		assertEquals(TransactionStatus.REJECTED, closed.status());
+		assertEquals("ACCOUNT_NOT_ACTIVE", closed.failureCode());
+	}
+
+	@Test
+	void customerCannotTransferFromOrToAnotherCustomersAccount() {
+		TestAccounts customer = createTestAccounts("INR");
+		TestAccounts anotherCustomer = createTestAccounts("INR");
+
+		assertThrows(AccountNotFoundException.class,
+				() -> transactionService.transfer(
+						customer.customerUserId(),
+						transferRequest(customer.customerAccountId(),
+								anotherCustomer.customerAccountId(), "1.00",
+								"transfer-foreign-destination")));
+		assertThrows(AccountNotFoundException.class,
+				() -> transactionService.transfer(
+						customer.customerUserId(),
+						transferRequest(anotherCustomer.customerAccountId(),
+								customer.customerAccountId(), "1.00",
+								"transfer-foreign-source")));
+	}
+
+	@Test
+	void administratorCannotInitiateTransfer() {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID destinationAccountId = createAdditionalAccount(accounts, "INR");
+
+		assertThrows(AccessDeniedException.class,
+				() -> transactionService.transfer(
+						accounts.adminUserId(),
+						transferRequest(accounts.customerAccountId(), destinationAccountId,
+								"1.00", "transfer-admin")));
+		assertEquals(0, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+				accounts.adminUserId(), "transfer-admin"));
+	}
+
+	@Test
+	void sameTransferIdempotencyKeyReturnsExistingTransactionAndRejectsChangedRequest() {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID destinationAccountId = createAdditionalAccount(accounts, "INR");
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.customerAccountId(), "200.00", "transfer-idempotency-funding"));
+		TransferRequest request = transferRequest(
+				accounts.customerAccountId(), destinationAccountId,
+				"75.00", "transfer-idempotency");
+
+		TransactionResponse first = transactionService.transfer(
+				accounts.customerUserId(), request);
+		TransactionResponse replay = transactionService.transfer(
+				accounts.customerUserId(), request);
+
+		assertEquals(first.id(), replay.id());
+		assertMoney("125.00", balance(accounts.customerAccountId()));
+		assertMoney("75.00", balance(destinationAccountId));
+		assertEquals(1, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+				accounts.customerUserId(), "transfer-idempotency"));
+		assertEquals(2, ledgerEntryRepository
+				.findByTransaction_IdOrderByIdAsc(first.id()).size());
+		assertThrows(IdempotencyKeyReuseException.class,
+				() -> transactionService.transfer(
+						accounts.customerUserId(),
+						transferRequest(accounts.customerAccountId(), destinationAccountId,
+								"76.00", "transfer-idempotency")));
+		assertMoney("125.00", balance(accounts.customerAccountId()));
 	}
 
 	@Test
@@ -409,6 +574,116 @@ class TransactionServiceIntegrationTest {
 		}
 	}
 
+	@Test
+	void concurrentDuplicateTransfersPostOnlyOnce() throws Exception {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID destinationAccountId = createAdditionalAccount(accounts, "INR");
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.customerAccountId(), "100.00", "duplicate-transfer-funding"));
+		TransferRequest request = transferRequest(
+				accounts.customerAccountId(), destinationAccountId,
+				"40.00", "concurrent-transfer-idempotency");
+		CountDownLatch ready = new CountDownLatch(2);
+		CountDownLatch start = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+
+		try {
+			Future<TransactionResponse> first = executor.submit(() -> {
+				ready.countDown();
+				start.await();
+				return transactionService.transfer(accounts.customerUserId(), request);
+			});
+			Future<TransactionResponse> second = executor.submit(() -> {
+				ready.countDown();
+				start.await();
+				return transactionService.transfer(accounts.customerUserId(), request);
+			});
+			assertTrue(ready.await(10, TimeUnit.SECONDS));
+			start.countDown();
+
+			TransactionResponse firstResult = first.get(30, TimeUnit.SECONDS);
+			TransactionResponse secondResult = second.get(30, TimeUnit.SECONDS);
+
+			assertEquals(firstResult.id(), secondResult.id());
+			assertMoney("60.00", balance(accounts.customerAccountId()));
+			assertMoney("40.00", balance(destinationAccountId));
+			assertEquals(1, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+					accounts.customerUserId(), "concurrent-transfer-idempotency"));
+			assertEquals(2, ledgerEntryRepository
+					.findByTransaction_IdOrderByIdAsc(firstResult.id()).size());
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void concurrentTransfersWithOverlappingAccountsDoNotDeadlock() throws Exception {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID otherAccountId = createAdditionalAccount(accounts, "INR");
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.customerAccountId(), "1000.00", "overlap-fund-source"));
+		transactionService.deposit(accounts.customerUserId(),
+				request(otherAccountId, "1000.00", "overlap-fund-destination"));
+		CountDownLatch ready = new CountDownLatch(2);
+		CountDownLatch start = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+
+		try {
+			Future<TransactionResponse> forward = executor.submit(() -> {
+				ready.countDown();
+				start.await();
+				return transactionService.transfer(
+						accounts.customerUserId(),
+						transferRequest(accounts.customerAccountId(), otherAccountId,
+								"100.00", "overlap-forward"));
+			});
+			Future<TransactionResponse> reverse = executor.submit(() -> {
+				ready.countDown();
+				start.await();
+				return transactionService.transfer(
+						accounts.customerUserId(),
+						transferRequest(otherAccountId, accounts.customerAccountId(),
+								"100.00", "overlap-reverse"));
+			});
+			assertTrue(ready.await(10, TimeUnit.SECONDS));
+			start.countDown();
+
+			assertEquals(TransactionStatus.SUCCESS,
+					forward.get(30, TimeUnit.SECONDS).status());
+			assertEquals(TransactionStatus.SUCCESS,
+					reverse.get(30, TimeUnit.SECONDS).status());
+			assertMoney("1000.00", balance(accounts.customerAccountId()));
+			assertMoney("1000.00", balance(otherAccountId));
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void transferFailureDuringLedgerWriteRollsBackBothBalancesAndTransaction() {
+		TestAccounts accounts = createTestAccounts("INR");
+		UUID destinationAccountId = createAdditionalAccount(accounts, "INR");
+		transactionService.deposit(accounts.customerUserId(),
+				request(accounts.customerAccountId(), "100.00", "transfer-rollback-funding"));
+		BigDecimal sourceBalanceBefore = balance(accounts.customerAccountId());
+		BigDecimal destinationBalanceBefore = balance(destinationAccountId);
+		long ledgerCountBefore = ledgerEntryRepository.count();
+		doThrow(new DataIntegrityViolationException("simulated ledger failure"))
+				.when(ledgerEntryRepository).saveAllAndFlush(anyIterable());
+
+		assertThrows(DataIntegrityViolationException.class,
+				() -> transactionService.transfer(
+						accounts.customerUserId(),
+						transferRequest(accounts.customerAccountId(), destinationAccountId,
+								"25.00", "transfer-rollback")));
+
+		assertMoney(sourceBalanceBefore, balance(accounts.customerAccountId()));
+		assertMoney(destinationBalanceBefore, balance(destinationAccountId));
+		assertEquals(0, transactionRepository.countByInitiatedByUser_IdAndIdempotencyKey(
+				accounts.customerUserId(), "transfer-rollback"));
+		assertEquals(ledgerCountBefore, ledgerEntryRepository.count());
+	}
+
 	private TestAccounts createTestAccounts(String currency) {
 		CustomerResponse customer = customerService.createCustomer(new CreateCustomerRequest(
 				"Test", "Customer", "transaction-" + UUID.randomUUID() + "@example.test",
@@ -428,7 +703,7 @@ class TransactionServiceIntegrationTest {
 		AccountResponse account = accountService.createAccount(
 				admin.getId(),
 				new CreateAccountRequest(customer.id(), AccountType.SAVINGS, currency));
-		return new TestAccounts(admin.getId(), user.getId(), account.id());
+		return new TestAccounts(admin.getId(), user.getId(), customer.id(), account.id());
 	}
 
 	private UUID systemAccountId(String currency) {
@@ -456,6 +731,27 @@ class TransactionServiceIntegrationTest {
 				accountId, new BigDecimal(amount), "Integration test", key);
 	}
 
+	private UUID createAdditionalAccount(TestAccounts accounts, String currency) {
+		AccountResponse account = accountService.createAccount(
+				accounts.adminUserId(),
+				new CreateAccountRequest(
+						accounts.customerId(), AccountType.SAVINGS, currency));
+		return account.id();
+	}
+
+	private TransferRequest transferRequest(
+			UUID sourceAccountId,
+			UUID destinationAccountId,
+			String amount,
+			String key) {
+		return new TransferRequest(
+				sourceAccountId,
+				destinationAccountId,
+				new BigDecimal(amount),
+				"Integration test transfer",
+				key);
+	}
+
 	private void assertLedgerEntry(
 			LedgerEntry entry,
 			UUID accountId,
@@ -479,6 +775,7 @@ class TransactionServiceIntegrationTest {
 	private record TestAccounts(
 			UUID adminUserId,
 			UUID customerUserId,
+			UUID customerId,
 			UUID customerAccountId) {
 	}
 }

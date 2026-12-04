@@ -23,6 +23,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import banking_transaction_management_system.dto.TransactionRequest;
 import banking_transaction_management_system.dto.TransactionResponse;
+import banking_transaction_management_system.dto.TransferRequest;
 import banking_transaction_management_system.entity.TransactionStatus;
 import banking_transaction_management_system.entity.TransactionType;
 import banking_transaction_management_system.repository.AppUserRepository;
@@ -107,6 +108,66 @@ class TransactionControllerTest {
 	}
 
 	@Test
+	void transferDelegatesAuthenticatedUserAndReturnsTransactionDetails() throws Exception {
+		UUID destinationAccountId =
+				UUID.fromString("dd3f65f3-9377-4e8f-a189-37cf318c96a0");
+		when(transactionService.transfer(
+				USER_ID,
+				new TransferRequest(
+						ACCOUNT_ID,
+						destinationAccountId,
+						new BigDecimal("250.00"),
+						"Transfer between accounts",
+						"transfer-1")))
+				.thenReturn(new TransactionResponse(
+						TRANSACTION_ID,
+						456L,
+						TransactionType.TRANSFER,
+						TransactionStatus.SUCCESS,
+						new BigDecimal("250.00"),
+						"INR",
+						ACCOUNT_ID,
+						destinationAccountId,
+						"Transfer between accounts",
+						"transfer-1",
+						null,
+						null,
+						OffsetDateTime.now(ZoneOffset.UTC),
+						OffsetDateTime.now(ZoneOffset.UTC)));
+
+		mockMvc.perform(post("/api/transactions/transfer")
+						.contentType("application/json")
+						.content("""
+								{
+								  "sourceAccountId": "%s",
+								  "destinationAccountId": "%s",
+								  "amount": 250.00,
+								  "description": "Transfer between accounts",
+								  "idempotencyKey": "transfer-1"
+								}
+								""".formatted(ACCOUNT_ID, destinationAccountId)))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.id").value(TRANSACTION_ID.toString()))
+				.andExpect(jsonPath("$.sourceAccountId").value(ACCOUNT_ID.toString()))
+				.andExpect(jsonPath("$.destinationAccountId").value(destinationAccountId.toString()))
+				.andExpect(jsonPath("$.type").value("TRANSFER"))
+				.andExpect(jsonPath("$.status").value("SUCCESS"))
+				.andExpect(jsonPath("$.amount").value(250.00))
+				.andExpect(jsonPath("$.currency").value("INR"))
+				.andExpect(jsonPath("$.description").value("Transfer between accounts"))
+				.andExpect(jsonPath("$.createdAt").isNotEmpty());
+
+		verify(transactionService).transfer(
+				USER_ID,
+				new TransferRequest(
+						ACCOUNT_ID,
+						destinationAccountId,
+						new BigDecimal("250.00"),
+						"Transfer between accounts",
+						"transfer-1"));
+	}
+
+	@Test
 	void rejectedBusinessRequestReturnsUnprocessableEntity() throws Exception {
 		when(transactionService.withdraw(
 				USER_ID, new TransactionRequest(
@@ -147,6 +208,29 @@ class TransactionControllerTest {
 	}
 
 	@Test
+	void transferRejectsZeroNegativeAndOverPrecisionAmounts() throws Exception {
+		UUID destinationAccountId =
+				UUID.fromString("dd3f65f3-9377-4e8f-a189-37cf318c96a0");
+		for (String amount : new String[] {"0.00", "-1.00", "1.001"}) {
+			mockMvc.perform(post("/api/transactions/transfer")
+							.contentType("application/json")
+							.content("""
+									{
+									  "sourceAccountId": "%s",
+									  "destinationAccountId": "%s",
+									  "amount": %s,
+									  "idempotencyKey": "invalid-transfer-%s"
+									}
+									""".formatted(ACCOUNT_ID, destinationAccountId,
+									amount, amount)))
+					.andExpect(status().isBadRequest())
+					.andExpect(jsonPath("$.message").value("Request validation failed."));
+		}
+
+		verifyNoInteractions(transactionService);
+	}
+
+	@Test
 	@WithMockUser(username = "aa3f65f3-9377-4e8f-a189-37cf318c96a0", roles = "ADMIN")
 	void adminCannotInitiateCustomerTransactions() throws Exception {
 		mockMvc.perform(post("/api/transactions/deposit")
@@ -158,6 +242,24 @@ class TransactionControllerTest {
 								  "idempotencyKey": "admin-attempt"
 								}
 								""".formatted(ACCOUNT_ID)))
+				.andExpect(status().isForbidden());
+
+		verifyNoInteractions(transactionService);
+	}
+
+	@Test
+	@WithMockUser(username = "aa3f65f3-9377-4e8f-a189-37cf318c96a0", roles = "ADMIN")
+	void adminCannotInitiateTransfers() throws Exception {
+		mockMvc.perform(post("/api/transactions/transfer")
+						.contentType("application/json")
+						.content("""
+								{
+								  "sourceAccountId": "%s",
+								  "destinationAccountId": "%s",
+								  "amount": 10.00,
+								  "idempotencyKey": "admin-transfer"
+								}
+								""".formatted(ACCOUNT_ID, TRANSACTION_ID)))
 				.andExpect(status().isForbidden());
 
 		verifyNoInteractions(transactionService);

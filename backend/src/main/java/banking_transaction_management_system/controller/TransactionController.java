@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import banking_transaction_management_system.dto.TransactionRequest;
 import banking_transaction_management_system.dto.TransactionResponse;
+import banking_transaction_management_system.dto.TransferRequest;
 import banking_transaction_management_system.entity.TransactionStatus;
 import banking_transaction_management_system.service.TransactionService;
 
@@ -41,6 +42,14 @@ public class TransactionController {
 			@Valid @RequestBody TransactionRequest request) {
 		return transactionResponse(
 				transactionService.withdraw(userId(principal), request));
+	}
+
+	@PostMapping("/transfer")
+	public ResponseEntity<TransactionResponse> transfer(
+			Principal principal,
+			@Valid @RequestBody TransferRequest request) {
+		return transactionResponse(
+				transactionService.transfer(userId(principal), request));
 	}
 
 	private UUID userId(Principal principal) {
